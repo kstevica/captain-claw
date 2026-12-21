@@ -10,6 +10,11 @@
 // Live view (LiveView.cs) goes over the same socket: pictures of the window an agent works ("frame"), each answered by
 // the deck ("frame_ok"), only to a deck whose welcome says it takes them.
 //
+// Away mode (Away.cs): with it on here, a question to the person also goes to the deck ("ask"), which puts it on their
+// phone; the deck says when it is out ("ask_out") or that it doesn't have it ("ask_closed"), and brings back the first
+// answer ("answer"). An answer counts only while away mode is on here, for a question this PC sent, and only one such a
+// question can have from away. The deck may turn away mode off ("away_off"); no message turns it on.
+//
 // Off (the switch, no deck, no token): no socket at all.
 
 using System.Net.WebSockets;
@@ -31,6 +36,13 @@ public sealed class HandsLink : IDisposable
     public readonly HandsStore Store;
     /// Who answers the questions (a window of this app; the checks use a stand-in).
     public Func<IAsker> MakeAsker;
+    /// Away mode: the questions that went out to the person's phone.
+    public readonly AwayDesk Desk = new();
+    /// The deck this PC is connected to knows away mode (its welcome says so): questions can go out.
+    public bool DeckAway { get; private set; }
+    /// Whether this PC keeps its display on is the person's choice, and only while away mode is on (the self-test
+    /// turns it off: it never holds the person's display).
+    public bool KeepsAwake = true;
     /// Apps counted as answered "only now" for every agent (the checks' own fixture).
     public HashSet<string> PreAllowed = new();
     /// The host's say in each new session (the pointer's travel, the frame).
@@ -83,8 +95,13 @@ public sealed class HandsLink : IDisposable
         store.StoppedChanged += list =>
         {
             Send(new JsonObject { ["type"] = "stopped", ["agents"] = J.Arr(list) });
+            foreach (var agent in list) Desk.Drop(agent);
             Live.Poke();
         };
+        // Away mode on or off (or its time over): the deck hears it, and the display is kept on if asked.
+        store.AwayChanged += AwayChanged;
+        Desk.Send = m => Send(m);
+        Desk.Reaches = () => Connected && DeckAway;
         store.WorkingChanged += _ =>
         {
             SendState();
@@ -106,6 +123,7 @@ public sealed class HandsLink : IDisposable
         };
         _beat = new System.Threading.Timer(_ => Beat(), null, 20_000, 20_000);
         // Locked or unlocked: the deck hears it, so an agent is told before it asks.
+        if (KeepsAwake && store.Away && store.AwayKeepAwake) AwayPower.Shared.Set(true);      // kept across a restart
         _watch = new System.Threading.Timer(_ =>
         {
             var locked = Lock.IsLocked();
@@ -115,8 +133,18 @@ public sealed class HandsLink : IDisposable
         }, null, 2000, 2000);
     }
 
+    void AwayChanged()
+    {
+        if (!Store.Away) Desk.Drop(why: "away_off");
+        if (KeepsAwake) AwayPower.Shared.Set(Store.Away && Store.AwayKeepAwake);
+        SendState();
+        Changed?.Invoke();
+    }
+
     public void Dispose()
     {
+        Store.AwayChanged -= AwayChanged;
+        if (KeepsAwake) AwayPower.Shared.Set(false);
         Live.Dispose();
         _beat.Dispose();
         _watch.Dispose();
@@ -171,6 +199,8 @@ public sealed class HandsLink : IDisposable
             _ws = null;
             gen = _generation;
         }
+        Desk.Forget();          // the deck closes its copies when the old connection ends
+        DeckAway = false;
         if (!Store.On)
         {
             SetState("Off. No agent can reach this PC.", false);
@@ -214,13 +244,13 @@ public sealed class HandsLink : IDisposable
             _lastHeard = DateTime.Now;
         }
         _lastLocked = Lock.IsLocked();
-        // No "away": this app hasn't that yet, and the deck refuses what needs it before sending it. "files": this app
-        // can pass files (whether it does is the person's switch, asked here).
+        // "away": whether away mode is on here (the deck refuses a task that didn't start at the PC while it is off).
+        // "files": this app can pass files (whether it does is the person's switch, asked here).
         Send(new JsonObject
         {
             ["type"] = "hello", ["token"] = _token, ["machine"] = Machine, ["os"] = "windows", ["version"] = Version,
             ["protocol"] = Protocol, ["stopped"] = J.Arr(Store.Stopped), ["working"] = WorkingJson(Store.Working), ["locked"] = _lastLocked,
-            ["files"] = true,
+            ["away"] = Store.Away, ["files"] = true,
         });
         var why = "the connection closed";
         try
@@ -270,6 +300,7 @@ public sealed class HandsLink : IDisposable
                 s.Gate.Once.UnionWith(PreAllowed);
             }
             s.TurnOver();
+            Desk.Drop(slug, "run_over");       // an answer is for the run that asked
             Live.RunOver(slug);
             lock (_lock) _lastAsked.Remove(slug);
         }
@@ -283,7 +314,9 @@ public sealed class HandsLink : IDisposable
             // Nobody waits any more for what was asked over that connection.
             _dropped.UnionWith(_pending);
         }
+        DeckAway = false;
         EndRuns();
+        Desk.Drop(why: "lost");        // no answer can come back over a connection that is gone
         if (_denied || !Store.On || _token.Length == 0) return;
         _retries++;
         SetState($"Not connected to Flight Deck ({why}). Trying again…", false, waiting: true);
@@ -302,6 +335,8 @@ public sealed class HandsLink : IDisposable
         List<string> quiet;
         lock (_lock) quiet = _lastAsked.Where(x => (now - x.Value).TotalSeconds > QuietMeansOver && !_current.ContainsKey(x.Key)).Select(x => x.Key).ToList();
         if (quiet.Count > 0) EndRuns(quiet);
+        if (Store.AwayTick()) Desk.Drop(why: "away_off");
+        Desk.Sweep();
         ClientWebSocket? ws;
         lock (_lock) ws = _ws;
         if (ws == null) return;
@@ -318,7 +353,10 @@ public sealed class HandsLink : IDisposable
         Send(new JsonObject { ["type"] = "ping" });
     }
 
-    void SendState() => Send(new JsonObject { ["type"] = "state", ["working"] = WorkingJson(Store.Working), ["locked"] = Lock.IsLocked() });
+    void SendState() => Send(new JsonObject
+    {
+        ["type"] = "state", ["working"] = WorkingJson(Store.Working), ["locked"] = Lock.IsLocked(), ["away"] = Store.Away,
+    });
 
     void Send(JsonObject message) => SendNow(message);
 
@@ -366,6 +404,7 @@ public sealed class HandsLink : IDisposable
             case "welcome":
                 _retries = 0;
                 DeckLive = J.B(msg, "live") == true;
+                DeckAway = J.B(msg, "away") == true;
                 var who = J.S(msg, "user") ?? "";
                 SetState("Connected to Flight Deck" + (who.Length == 0 ? "." : $" as {who}."), true);
                 break;
@@ -414,6 +453,29 @@ public sealed class HandsLink : IDisposable
                 // The person, from the deck. (There is no message that lets an agent again.)
                 var who2 = J.S(msg, "agent") ?? "";
                 if (who2.Length == 0) Store.StopAll(); else Store.Stop(who2);
+                Desk.Drop(who2.Length == 0 ? null : who2);
+                break;
+            case "ask_out":
+                if (J.S(msg, "id") is { } outId) Desk.IsOut(outId);
+                break;
+            case "moved_on":
+                // The agent went on to change something in the person's browser: what it asked here is over, a kept
+                // answer included.
+                if (J.S(msg, "agent") is { Length: > 0 } movedOn) Desk.Drop(movedOn, "moved_on");
+                break;
+            case "ask_closed":
+                // The deck doesn't have that question (any more): it isn't out on the person's phone.
+                if (J.S(msg, "id") is { } closedId) Desk.Closed(closedId);
+                break;
+            case "away_off":
+                // The person, from the deck: away mode goes off. (No message turns it on.)
+                if (Store.AwayUntil != null) Store.SetAway(false);
+                break;
+            case "answer":
+                // The person, from away, through the deck: counted only while away mode is on here, for a question
+                // this PC sent, with an answer that question can have from away (Away.cs).
+                if (Store.Away && J.S(msg, "id") is { } answerId && J.S(msg, "answer") is { } answer)
+                    Desk.Answered(answerId, answer, J.S(msg, "via") ?? "");
                 break;
         }
     }
@@ -446,7 +508,7 @@ public sealed class HandsLink : IDisposable
         lock (_lock)
         {
             if (_sessions.TryGetValue(slug, out var have)) return have;
-            var gate = new HandsGate(Store, slug, MakeAsker(), new List<string> { _base }) { Locked = Lock.IsLocked };
+            var gate = new HandsGate(Store, slug, new AwayAsker(MakeAsker(), Desk, Store), new List<string> { _base }) { Locked = Lock.IsLocked };
             lock (gate.Once) gate.Once.UnionWith(PreAllowed);
             var s = new Session(gate);
             Prepare?.Invoke(s);

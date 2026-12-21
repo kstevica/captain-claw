@@ -702,7 +702,7 @@ async def test_a_pc_is_spoken_of_as_a_pc(deck):
     # Gone: the person is told of the PC they set up.
     gone = await _act(c, "look", {})
     assert gone["code"] == "no_mac" and gone["error"] == mh.NO_PC
-    for words in (mh.PC_FILES, mh.AWAY_PC, mh.STOPPED_PC, mh.NO_PC, mh.OTHERS_TURN_PC):
+    for words in (mh.PC_FILES, mh.AWAY_PC, mh.AWAY_OFF_PC, mh.STOPPED_PC, mh.NO_PC, mh.OTHERS_TURN_PC):
         assert "Mac" not in words
     # A Mac set up beside it: neither is named alone.
     await deck["pat"](name="Desktop · Studio Mac")

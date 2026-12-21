@@ -169,7 +169,7 @@ captain-for-windows/
 | `Files` | `Downloads\Captain`. Received files get the Mark of the Web, as the Mac's quarantine does. Windows lists of what never leaves: [Requirements](#where-windows-differs-requirements). |
 | `Installed` (apps by name) | Start menu shortcuts plus `shell:AppsFolder`, which also lists Store apps. |
 | `Prefs` (Keychain) | Settings as JSON in `%APPDATA%\Captain for Windows`. The token and stream keys go in Credential Manager. |
-| `Voice`, `Ear`, `Speech`, `Synth`, `LineSound`, `SoundOutput` | The microphone through WASAPI. Speech to text and text to speech through the deck's Soniox first. When the deck has no voice, speaking falls back to `Windows.Media.SpeechSynthesis`; dictation falls back to none or Windows' own (decision in W5). |
+| `Voice`, `Ear`, `Speech`, `Synth`, `LineSound`, `SoundOutput` | The microphone through WASAPI. Speech to text and text to speech through the deck's Soniox first. When the deck has no voice, speaking falls back to `Windows.Media.SpeechSynthesis`; dictation has no fallback of its own: the person is pointed to Windows' voice typing (Win+H), settled in W5. |
 | `Away` (away mode, keeping the display awake) | Same rules. `SetThreadExecutionState` keeps the display awake. |
 | `Recorder` | UI Automation events (focus, invoke, toggle, selection, value) plus the low-level hooks. See requirement 3. |
 | `LiveView` | Window pictures from the same capture, JPEG-compressed, over the socket. |
@@ -309,6 +309,14 @@ Results: `captain-windows-w4.md`.
 **Done when** `--selftest-voice`, `--selftest-record` and `--selftest-away` pass, and `voice_check.py`,
 `record_check.py` and `away_check.py` pass against the deck.
 
+**Status:** built. `--selftest-voice` passes 88 of 88, `--selftest-record` 58 of 58 and `--selftest-away` 61 of 61.
+`voice_check.py` passes 9 of 9 and `away_check.py` 24 of 24 against the deck, and in `record_check.py` a real agent
+on a local model did a recording of the fixture again in a fresh window (59 s, 6 `mac` calls), with the PC still
+asking before the recorded “Send”. Requirement 3 was checked through the recorder's real hooks: keys typed into the
+fixture's password box reach the hook as nothing but keys. Captain has no speech recognition of its own: where the
+deck can't listen, the person is pointed to Windows' voice typing. Not checked: a real voice and microphone, a real
+phone, and recording real apps by hand. Results: `captain-windows-w5.md`.
+
 ### W6: going live and shipping (Mac go live, H8)
 - Go live to Twitch, YouTube, Facebook or a custom address.
 - Signing, and the zip with its `.json` and `.sha256`.
@@ -351,6 +359,8 @@ the deck offers its own build.
 - How the ask reads a page in Chrome, whose pages didn't appear through UI Automation in W0: settled in W1. Once
   Chrome is asked the way a screen reader asks (once per process), its pages come through UI Automation as Edge's
   do. OCR is the fallback when a page doesn't come in time.
-- Speech to text when the deck has no voice: Windows' own, or none?
+- Speech to text when the deck has no voice: settled in W5, none of Captain's own. Windows' recognizer can't take
+  sound that was already recorded, so the person is told the deck can't listen and pointed to Windows' voice typing
+  (Win+H), which types into the task box.
 - An installer or a zip?
 - ARM64 builds: from the start, or after x64 works?

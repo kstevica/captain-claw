@@ -19,6 +19,10 @@ each window as it is today. A recording is what to do and how, not a script
 of places on the screen, and it lets the agent do nothing the Mac wouldn't
 let it do anyway: every step still passes the person's switch, their answer
 for each app, and a yes before what can't be taken back.
+
+Captain for Windows records the same way, and its recordings are kept here
+too, marked ``os: "windows"``: what a run of one says speaks of the PC, and
+each app lists only its own computer's recordings (``os_of``).
 """
 
 from __future__ import annotations
@@ -46,7 +50,22 @@ _KEY = re.compile(r"^(?:(?:cmd|ctrl|alt|shift|fn)\+){0,4}(?:[a-z0-9]|[!-/:-@\[-`
 
 
 def is_mac(rec: Any) -> bool:
+    """Shown on a computer (Captain for Mac or Captain for Windows), not in a browser."""
     return isinstance(rec, dict) and rec.get("where") == WHERE
+
+
+def os_of(rec: Any) -> str:
+    """The computer a recording was shown on: "windows" (Captain for Windows) or "mac" (it says nothing)."""
+    return "windows" if isinstance(rec, dict) and rec.get("os") == "windows" else "mac"
+
+
+def is_pc(rec: Any) -> bool:
+    return is_mac(rec) and os_of(rec) == "windows"
+
+
+def _machine(rec: Any) -> str:
+    """The computer in a sentence: "PC" or "Mac"."""
+    return "PC" if is_pc(rec) else "Mac"
 
 
 def _text(value: Any, limit: int) -> str:
@@ -265,7 +284,7 @@ def recording_markdown(rec: dict, inputs: dict[str, str] | None = None, note: st
     lines = [f"# {rec['name']}", ""]
     apps = apps_of(rec)
     if apps:
-        lines += ["On the Mac, in " + ", ".join(f"“{a}”" for a in apps) + ".", ""]
+        lines += [f"On the {_machine(rec)}, in " + ", ".join(f"“{a}”" for a in apps) + ".", ""]
     if rec.get("about"):
         lines += [rec["about"], ""]
     if note:
@@ -281,10 +300,11 @@ def compose_run_turn(rec: dict, vfs: str, *, note: str = "", inputs: dict[str, s
                      owner: str = "", mac: str = "", hands: bool = True, steps_in_turn: int = 120,
                      extra: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The chat frame's words for a run: the person asking the agent to do what they recorded,
-    on their own Mac. *vfs*: the run's folder (it holds recording.md). *hands*: whether the Mac
-    lends its hands to agents right now."""
+    on their own Mac or PC. *vfs*: the run's folder (it holds recording.md). *hands*: whether the
+    computer lends its hands to agents right now."""
     steps = rec["steps"]
-    lines = [f"▶️ Do this on my Mac: “{rec['name']}”"]
+    machine = _machine(rec)
+    lines = [f"▶️ Do this on my {machine}: “{rec['name']}”"]
     apps = apps_of(rec)
     if apps:
         lines.append("In " + ", ".join(apps[:8]))
@@ -302,14 +322,14 @@ def compose_run_turn(rec: dict, vfs: str, *, note: str = "", inputs: dict[str, s
                         "tell me."]
     lines += [
         "",
-        "These are the steps I recorded, in order. Do the same with your mac tool on my own Mac, in the apps "
+        f"These are the steps I recorded, in order. Do the same with your mac tool on my own {machine}, in the apps "
         "named. Where a step has my instruction, follow it — it says what I mean beyond what I pressed. A window "
         "may look different today: look at it first and find each thing by its name and what it is for, not by "
         "where it was. Steps you can foresee go in one batch, with then= on a step the next one depends on; read "
         "each answer for what changed before going on. If a step can't be done, or an app asks for something the "
         "steps don't cover (a sign-in, a code, a confirmation I never recorded), stop and tell me which step and "
         "what you see — don't work around it. Passwords were never recorded and you never type one: when a step "
-        "needs one, stop and ask me to type it myself. The Mac may ask me before a step that can't be taken "
+        f"needs one, stop and ask me to type it myself. The {machine} may ask me before a step that can't be taken "
         "back; that is as it should be. When it's done, tell me in a few lines what happened and what differed "
         "from the recording.",
         "",
@@ -322,9 +342,13 @@ def compose_run_turn(rec: dict, vfs: str, *, note: str = "", inputs: dict[str, s
     lines += ["", f"The recording with the place of every step is {vfs}recording.md; save what you make for it in {vfs}."]
 
     who = owner or "the person"
-    notes = [f"A recorded Mac process, run from {mac or 'the Mac'}. Folder {vfs}: recording.md (the steps, each "
-             "with its app and window)."]
-    if not hands:
+    notes = [f"A recorded {machine} process, run from {mac or 'the ' + machine}. Folder {vfs}: recording.md (the "
+             "steps, each with its app and window)."]
+    if not hands and machine == "PC":
+        notes.append("Captain for Windows there does not let agents use the PC right now: if the mac tool answers "
+                     f"that no PC is connected, tell {who} to switch on “Agents can use this PC” (Captain for "
+                     "Windows › Settings › Hands), and stop — no other tool does this in its place.")
+    elif not hands:
         notes.append("Captain for Mac there does not let agents use the Mac right now: if the mac tool answers "
                      f"that no Mac is connected, tell {who} to switch on Settings → Hands → “Agents can use this "
                      "Mac” in Captain for Mac, and stop — no other tool does this in its place.")

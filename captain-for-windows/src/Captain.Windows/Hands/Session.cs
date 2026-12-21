@@ -70,7 +70,7 @@ public sealed partial class Session : IDisposable
         ["paused"] = "Paused: the person is using the window.", ["refused"] = "The person said no.",
         ["no_answer"] = "The person didn't answer.", ["alone"] = "Refused: a step that needs a yes was inside a batch.",
         ["secret"] = "Refused: a secret is never read or typed.", ["unknown_page"] = "Refused: the page couldn't be told.",
-        ["away_off"] = "Refused: the task didn't start at the PC, and this PC has no away mode yet.",
+        ["away_off"] = "Refused: the task didn't start at the PC, and away mode is off.",
         ["asked"] = "The person was asked, here and through Flight Deck, and hasn't answered yet.",
         ["locked"] = "Refused: the screen is locked.", ["dropped"] = "nobody was waiting for it any more.",
         ["admin"] = "Refused: that app runs as administrator.",
@@ -154,6 +154,9 @@ public sealed partial class Session : IDisposable
         var action = J.S(req, "action") ?? "";
         if (!inBatch)
         {
+            // Away mode: a question asked for another request of this agent's is over once it goes on to change
+            // something.
+            (Gate.Asker as AwayAsker)?.Step(Gate.Agent, req, acts: !Reads.Contains(action));
             _walks = 0;
             _walkMs = 0;
             _reused = 0;
@@ -1289,6 +1292,17 @@ public sealed partial class Session : IDisposable
                 {
                     if (types) before = null;
                     else if (before == null && had != IntPtr.Zero) before = (had, $"the window “{Title(had)}”", results.Count + 1);
+                }
+                if (J.S(r, "code") == "asked")
+                {
+                    if (results.Count == 0)
+                        r["say"] = (J.S(r, "say") ?? "") + " (This step is the first of a batch: send the whole batch again, unchanged.)";
+                    else
+                    {
+                        // Steps before it are done: a kept answer would be for a batch that must not be sent again.
+                        (Gate.Asker as AwayAsker)?.Desk.Drop(Gate.Agent, "moved_on");
+                        r["say"] = HandsGate.AskedInBatch(results.Count);
+                    }
                 }
                 results.Add(r);
                 if (r["ok"]?.GetValue<bool>() != true)

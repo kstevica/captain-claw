@@ -25,7 +25,9 @@ sealed class TrayApp
     HandsLink? _link;
     Frames? _frames;
     (string Base, string? Token) _linkedTo = ("", null);
-    Forms.ToolStripMenuItem? _lend, _stop, _goOn, _letAll;
+    Forms.ToolStripMenuItem? _lend, _stop, _goOn, _letAll, _away, _record;
+    // Recordings: the person shows a process once (Settings › Recordings).
+    RecordUi? _rec;
 
     TrayApp(Application app) => _app = app;
 
@@ -62,7 +64,13 @@ sealed class TrayApp
         _stop = new Forms.ToolStripMenuItem("Stop agents", null, (_, _) => _hands.StopAll());
         _goOn = new Forms.ToolStripMenuItem("Go on", null, (_, _) => _link?.GoOnAll());
         _letAll = new Forms.ToolStripMenuItem("Let stopped agents work again", null, (_, _) => _hands.LetAll());
-        menu.Items.AddRange(new Forms.ToolStripItem[] { _lend, _stop, _goOn, _letAll, new Forms.ToolStripSeparator() });
+        _away = new Forms.ToolStripMenuItem("Away mode…", null, (_, _) => OpenSettings("away"));
+        _record = new Forms.ToolStripMenuItem("Record what I do", null, (_, _) => { if (_rec?.On == true) _rec.Stop(); else _rec?.Start(); });
+        var recordings = new Forms.ToolStripMenuItem("Recordings…", null, (_, _) => OpenSettings("recordings"));
+        menu.Items.AddRange(new Forms.ToolStripItem[]
+        {
+            _lend, _stop, _goOn, _letAll, _away, new Forms.ToolStripSeparator(), _record, recordings, new Forms.ToolStripSeparator(),
+        });
         menu.Items.Add("Open Flight Deck", null, (_, _) => Brain.OpenUrl(_b.Deck.Base));
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings(""));
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -75,6 +83,11 @@ sealed class TrayApp
         _ring = new Ring(() => _key.Progress, () => _key.Hold);
         _key.Holding += on => _app.Dispatcher.BeginInvoke(() => _ring.Holding(on));
         _key.Fired += () => _app.Dispatcher.BeginInvoke(() => { _ring.Fired(); _b.Trigger(true); });
+        _key.Released += () => _app.Dispatcher.BeginInvoke(_b.KeyReleased);
+        // The voice: a question on the PC is said when questions are, and its line ends with it; locked, it is quiet.
+        _b.Speaker.FollowLock();
+        AskWindow.Showing = r => _b.Speaker.Question(r.Title);
+        AskWindow.Gone = _b.Speaker.QuestionOver;
         SetKey();
 
         // Started again: open Settings here.
@@ -118,6 +131,12 @@ sealed class TrayApp
             _icon?.ShowBalloonTip(4000, "Captain", "Agents stopped: Esc twice. Let them work again from this menu or Settings › Hands.", Forms.ToolTipIcon.Info));
         LinkDeck();
         _b.Changed += () => d.BeginInvoke(LinkDeck);
+        // A recording is of what no agent may do only where the person keeps such apps from agents.
+        _rec = new RecordUi(_b, d, () => _hands.Terminals) { OpenRecordings = () => OpenSettings("recordings") };
+        _rec.Changed += () =>
+        {
+            if (_icon != null) _icon.Text = _rec.On ? "Captain — recording what you do" : "Captain — click to ask about what's on screen";
+        };
     }
 
     /// The link follows the deck the ask uses: its address and this PC's token.
@@ -137,6 +156,13 @@ sealed class TrayApp
         _stop!.Enabled = busy;
         _goOn!.Visible = _link.Gates.Any(g => g.Paused);
         _letAll!.Visible = _hands.Stopped.Length > 0;
+        _away!.Checked = _hands.Away;
+        _away.Enabled = _hands.On;
+        if (_record != null && _rec != null)
+        {
+            var n = _rec.Shown;
+            _record.Text = _rec.On ? $"Stop recording ({n} step{(n == 1 ? "" : "s")})" : "Record what I do";
+        }
     }
 
     void Hint()
@@ -172,7 +198,7 @@ sealed class TrayApp
     {
         if (_settings == null)
         {
-            _settings = new SettingsWindow(_b, _link == null ? null : new HandsParts(_hands, _link));
+            _settings = new SettingsWindow(_b, _link == null ? null : new HandsParts(_hands, _link), _rec);
             _settings.KeyChanged += SetKey;
             _settings.LooksChanged += () => { if (_panel is { IsVisible: false }) Panel(); };
             _settings.Closed += (_, _) => _settings = null;
@@ -182,6 +208,8 @@ sealed class TrayApp
 
     void Quit()
     {
+        // A recording under way is dropped: nothing of it was sent.
+        if (Recorder.Shared.On) Recorder.Shared.Discard();
         _key.Stop();
         _link?.Dispose();
         InputWatch.Enable(false);

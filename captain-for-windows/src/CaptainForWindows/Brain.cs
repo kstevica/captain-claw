@@ -4,7 +4,9 @@
 
 using System.Diagnostics;
 using Captain.Core;
+using Captain.Core.Voice;
 using Captain.Windows;
+using Captain.Windows.Voice;
 
 namespace CaptainForWindows;
 
@@ -32,6 +34,14 @@ sealed class Brain
         Deck.Version = Home.Version;
         Deck.Base = Prefs.CleanDeckUrl(Home.DeckOverride) ?? Prefs.DeckUrl;
         Deck.Token = Home.TokenOverride ?? (Deck.Base.Length > 0 ? Secrets.Get(Deck.Base) : null);
+        Voice.OnFinish = (text, _) => VoiceDone(text);
+        Voice.Changed += HeardOver;
+        Speaker.Fetch = (text, language, stop) => Deck.SpeakAsync(text, language, Prefs.SpeakVoice, stop);
+        Speaker.UseDeck = () => Prefs.SpeakWith == SpeakWith.Deck && Connected;
+        Speaker.SpeaksQuestions = () => SpeakMode.Speaks(Prefs.SpeakMode, RunByVoice && Phase == Phase.Running);
+        Speaker.MicOn = () => Voice.Busy;
+        Speaker.OnStart = ListenOver;
+        Speaker.OnEnd = (_, why) => Spoke(why);
     }
 
     public void SavePrefs()
@@ -222,6 +232,7 @@ sealed class Brain
         if (Busy || Phase == Phase.Capturing)
         {
             ShowPanel?.Invoke(Cursor(), true);
+            if (held && Phase == Phase.Running && !Voice.Busy) StartVoice();
             return;
         }
         var target = Front.Target();
@@ -234,6 +245,8 @@ sealed class Brain
         Error = null;
         SourceWindow = target;
         Phase = Phase.Capturing;
+        // The person talks from now on, not once the screen has been read (that can take a second).
+        if (VoiceMode.Listens(Prefs.VoiceMode, held)) StartVoice();
         // The whole screen as it is, before Captain's own window covers part of it.
         var screen = Prefs.Screenshot == "screen" ? ScreenReader.ScreenUnder(pointer) : null;
         Notify();
@@ -268,7 +281,15 @@ sealed class Brain
         Phase = Phase.Compose;
         Notify();
         FocusPanel?.Invoke();
+        if (_saidEarly is { } heard)
+        {
+            _saidEarly = null;
+            VoiceDone(heard);
+        }
     }
+
+    /// The screen was read (the self-test's own capture).
+    internal void CapturedForTest(ScreenCapture c) => Captured(c);
 
     public static Native.POINT Cursor()
     {
@@ -281,6 +302,17 @@ sealed class Brain
     public async Task Send(string? action = null)
     {
         if (Phase != Phase.Compose || Capture is not { } cap) return;
+        if (_over.Listening) DropVoice();
+        if (Voice.Listening)
+        {
+            var heard = Voice.Text;
+            Voice.Cancel();
+            if (heard.Length > 0)
+            {
+                Typed = Typed.Length == 0 ? heard : Typed.TrimEnd() + " " + heard;
+                _byVoice = true;
+            }
+        }
         if (Ask.CantSend(Connected, Me, Agent) is { } why)
         {
             Error = why;
@@ -291,7 +323,7 @@ sealed class Brain
         var note = Typed.Trim();
         var act = action ?? "auto";
         var chips = new Chips(UseScreen, UseSelection, UsePointer, UseShot);
-        var meta = Ask.Meta(cap, chips, Agent!.slug, act, note, Label, turbo: Prefs.TurboMeta(HandsOn()));
+        var meta = Ask.Meta(cap, chips, Agent!.slug, act, note, Label, aloud: Aloud, turbo: Prefs.TurboMeta(HandsOn()));
         var parts = Ask.Parts(cap, chips);
         var label = Actions.FirstOrDefault(a => a.id == act)?.label;
         Error = null;
@@ -325,8 +357,9 @@ sealed class Brain
     {
         var note = FollowUp.Trim();
         if (note.Length == 0 || Folder == null || Agent == null || Phase != Phase.Finished || Run == null) return;
+        DropVoice();
         var cap = Capture ?? new ScreenCapture();
-        var meta = Ask.FollowUp(Agent.slug, note, Label, Folder, cap.AppName, cap.WindowTitle, turbo: Prefs.TurboMeta(HandsOn()));
+        var meta = Ask.FollowUp(Agent.slug, note, Label, Folder, cap.AppName, cap.WindowTitle, aloud: Aloud, turbo: Prefs.TurboMeta(HandsOn()));
         History.Add(new Exchange(Run.Asked, Run.Answer.Length == 0 ? Run.Error ?? "" : Run.Answer, Run.Answer.Length == 0, Run.Receipt));
         FollowUp = "";
         Phase = Phase.Sending;
@@ -343,6 +376,27 @@ sealed class Brain
             Phase = Phase.Finished;
             Notify();
         }
+    }
+
+    /// A recording handed to an agent (Settings › Recordings › Run…): the panel follows its run like an ask's.
+    public async Task RunRecording(RecordingInfo rec, string slug, Dictionary<string, string> inputs, string note)
+    {
+        if (Busy) throw new DeckError("An agent is still working on what you sent. Wait for it, or stop it in the panel.", 0);
+        var r = await Deck.RunRecordingAsync(rec.id, slug, inputs, note, Label, HandsOn());
+        // Something else was sent while this one was starting: the panel stays with that; this run goes on.
+        if (Busy)
+            throw new DeckError("It was started, but the panel is following what you sent meanwhile. Its answer will be in the agent's " +
+                                "chat and in Flight Deck › Connections › Browser › Recordings.", 0);
+        DropVoice();
+        _byVoice = false;                    // a recording is run with a click
+        if (Me?.agents.FirstOrDefault(a => a.slug == slug) is { } agent) Choose(agent);   // a follow-up goes to the agent that ran it
+        Capture = new ScreenCapture { TextFrom = "none", WindowTitle = rec.name };
+        Error = null;
+        Folder = r.folder;
+        History.Clear();
+        FollowUp = "";
+        Begin(r.clip_id, "▶ " + rec.name);
+        ShowPanel?.Invoke(Cursor(), false);
     }
 
     /// What the person writes while the agent works goes into its turn: it reads it at its next step.
@@ -397,6 +451,9 @@ sealed class Brain
         _poll?.Cancel();
         var run = Run = new RunFollow { ClipId = id, Asked = asked, StartedAt = DateTimeOffset.Now };
         _addedLate.Clear();
+        RunByVoice = _byVoice;
+        _byVoice = false;
+        Speaker.NewRun();
         Phase = Phase.Running;
         Notify();
         var cts = _poll = new CancellationTokenSource();
@@ -414,9 +471,12 @@ sealed class Brain
                 if (stop.IsCancellationRequested || Run != run) return;
                 misses = 0;
                 run.Apply(r, DateTimeOffset.Now);
+                if (!r.done && !run.StopAsked && SaysSteps && r.events.LastOrDefault(e => e.narration == true) is { } said)
+                    Speaker.Step(said.text);
                 if (r.done)
                 {
                     Phase = Phase.Finished;
+                    Ended(run);
                     var left = run.Unsaid.Concat(_addedLate).ToList();
                     _addedLate.Clear();
                     Notify();
@@ -431,11 +491,13 @@ sealed class Brain
                 {
                     run.Error = e.Message;
                     Phase = Phase.Finished;
+                    Ended(run);
                     Notify();
                     return;
                 }
             }
-            try { await Task.Delay(700, stop); } catch (OperationCanceledException) { return; }
+            // Said aloud, what the agent does is asked for twice as often: the voice is to keep up with it.
+            try { await Task.Delay(SaysSteps ? 350 : 700, stop); } catch (OperationCanceledException) { return; }
         }
     }
 
@@ -443,6 +505,7 @@ sealed class Brain
     {
         if (Run is not { } run) return;
         run.StopAsked = true;
+        Speaker.Stop();
         Notify();
         _ = Deck.StopAsync(run.ClipId);
     }
@@ -457,10 +520,151 @@ sealed class Brain
         FollowUp = "";
         Flash = null;
         _addedLate.Clear();
+        _byVoice = false;
+        Speaker.Stop();
+        DropVoice();
+        _saidEarly = null;
     }
 
     /// Esc: the panel goes; the run goes on.
-    public void Close() => HidePanel?.Invoke();
+    public void Close()
+    {
+        DropVoice();
+        HidePanel?.Invoke();
+    }
+
+    // ── The voice (Captain.Core/Voice, Captain.Windows/Voice) ──
+
+    public readonly Listen Voice = new(new WaveMic());
+    public readonly Speaker Speaker = new();
+    readonly OverSpeech _over = new();
+    bool _byVoice;            // words of what is being written came by voice
+    /// … and so did the run that is going on.
+    public bool RunByVoice;
+    string? _saidEarly;       // said before the screen had been read
+    string _heardOver = "";
+
+    /// Will what comes back to what is being written now be said aloud? The agent is told, and keeps it short.
+    bool Aloud => SpeakMode.Speaks(Prefs.SpeakMode, _byVoice);
+
+    /// Is what the agent does in this run said aloud?
+    bool SaysSteps => Prefs.SpeakSteps && SpeakMode.Speaks(Prefs.SpeakMode, RunByVoice);
+
+    /// The deck that turns speech into text (null: Captain isn't connected).
+    DeckEar.Deck? DeckEarFor() => Connected && Deck.Token is { } t ? new DeckEar.Deck(Deck.Base, t, DeckEar.Languages(Prefs.VoiceLocale)) : null;
+
+    public void StartVoice()
+    {
+        if (Prefs.VoiceMode == VoiceMode.Off) return;
+        Speaker.Stop();          // the microphone is for the person, not for Captain's own voice
+        Voice.Start(DeckEarFor(), SoundOut.InEars() ? 0 : Speaker.DyingAway);
+        Notify();
+    }
+
+    public void ToggleVoice()
+    {
+        if (Voice.Listening) Voice.Stop();
+        else StartVoice();
+    }
+
+    /// The held key went up after it opened Captain.
+    public void KeyReleased() => Voice.Released();
+
+    /// Captain began to say how a run ended: listen for the person over it — where they asked for that, and the deck
+    /// listens in the line's own language (in another, every word of Captain's own would come back as somebody
+    /// else's). A question on the PC and the sample in Settings are never listened over. Nor is anything through
+    /// speakers: the microphone would hear Captain itself.
+    void ListenOver(string line, Speaker.Kind kind)
+    {
+        if (kind != Speaker.Kind.Status || Phase != Phase.Finished || !Prefs.SpeakInterrupt || Prefs.VoiceMode == VoiceMode.Off
+            || DeckEarFor() is not { } ear || Voice.Busy || !SoundOut.InEars() || !BargeIn.Hears(line, Prefs.VoiceLocale)) return;
+        _over.Began();
+        Voice.Hold = true;
+        Voice.Start(ear);
+    }
+
+    void HeardOver()
+    {
+        if (!_over.Listening || Voice.Text == _heardOver) return;
+        _heardOver = Voice.Text;
+        if (Speaker.Speaking && !SoundOut.InEars())
+        {
+            DropVoice();        // the headphones came off: this is Captain's own voice
+            return;
+        }
+        if (_over.Heard(Voice.Text, Speaker.Line)) Speaker.Stop(SpeakEnd.Voice);
+    }
+
+    void Spoke(SpeakEnd why)
+    {
+        if (!_over.Listening) return;
+        Voice.Hold = false;      // the person's pause counts from now
+        if (_over.Ended(why)) Voice.Cancel();
+    }
+
+    /// Stop listening and use none of it — whoever turned the microphone on.
+    void DropVoice()
+    {
+        _over.Reset();
+        _heardOver = "";
+        Voice.Hold = false;
+        Voice.Cancel();
+    }
+
+    /// The run ended: say so, shortly, when it was asked by voice (or always, as set).
+    void Ended(RunFollow run)
+    {
+        if (run.StopAsked || !SpeakMode.Speaks(Prefs.SpeakMode, RunByVoice)) return;
+        if (SpokenLine.Done(run.Answer, run.Error, run.Receipt) is { } line) Speaker.Say(line);
+    }
+
+    void VoiceDone(string heard)
+    {
+        if (_over.Listening)
+        {
+            // Said over Captain's voice. Only the person's own words are kept; they are shown in the message box and
+            // never sent by themselves: what the microphone took for the person while Captain was talking is theirs to
+            // look at first. "Stop" alone only meant the voice.
+            Voice.Hold = false;
+            var onlyStop = BargeIn.StopOver(heard, _over.Over ?? "");
+            var theirs = _over.Done(heard);
+            _heardOver = "";
+            if (theirs.Length == 0 || onlyStop || Phase != Phase.Finished) return;
+            _byVoice = true;
+            FollowUp = FollowUp.Length == 0 ? theirs : FollowUp + " " + theirs;
+            ShowPanel?.Invoke(Cursor(), true);
+            Notify();
+            return;
+        }
+        Notify();
+        if (heard.Length == 0) return;
+        if (Phase == Phase.Running && BargeIn.IsStop(heard))
+        {
+            Stop();
+            return;
+        }
+        _byVoice = true;
+        switch (Phase)
+        {
+            case Phase.Compose:
+                Typed = Typed.Trim().Length == 0 ? heard : Typed.TrimEnd() + " " + heard;
+                Notify();
+                if (Prefs.VoiceAutoSend && !Voice.BrokeOff) _ = Send();
+                break;
+            case Phase.Finished or Phase.Running:
+                FollowUp = FollowUp.Trim().Length == 0 ? heard : FollowUp.TrimEnd() + " " + heard;
+                Notify();
+                if (Prefs.VoiceAutoSend && !Voice.BrokeOff)
+                {
+                    if (Phase == Phase.Finished) _ = SendFollowUp();
+                    else _ = AddToRun();
+                }
+                break;
+            case Phase.Capturing:
+                _saidEarly = heard;
+                break;
+        }
+    }
 
     // ── After the answer ──
 

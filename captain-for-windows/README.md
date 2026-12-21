@@ -4,7 +4,7 @@ The Windows counterpart of Captain for Mac (`../captain-for-mac/`): ask about wh
 your own agents. The plan is `../docs/captain-windows-plan.md`. Every rule in `../captain-for-mac/README.md` holds
 here unless the plan says otherwise.
 
-**Where it stands: W4, speed.** The tray app asks about what's on screen: hold Right Ctrl (or click
+**Where it stands: W5, voice, recordings and away mode.** The tray app asks about what's on screen: hold Right Ctrl (or click
 the tray icon), and Captain's window opens with the front window's text, your selection and what's under the
 pointer, as chips. Type a task or pick an action. The run is followed to its answer, which you can copy or paste
 back. With "Agents can use this PC" on (tray menu, or Settings › Hands), your own agents work the PC's windows
@@ -14,10 +14,14 @@ work. A window that shares little (a canvas, a game) is read from a picture of i
 drag and drop, zoom, and pass files through one folder (`Downloads\Captain`), never a key, AppData or the user
 folder as a whole. A window that has said nothing since it was read isn't read again for a few seconds, and every
 answer says what it cost. With Turbo on (Settings › Turbo), a short ask is worked the quick way; with Live view on
-(Settings › Live view), the window an agent works is sent as pictures that its model describes as they come. The
-results are in `../docs/captain-windows-w4.md`, `../docs/captain-windows-w3.md`, `../docs/captain-windows-w2.md` and
-`../docs/captain-windows-w1.md`, and W0's measurements, with the bench beside the Mac's, in
-`../docs/captain-windows-w0.md`.
+(Settings › Live view), the window an agent works is sent as pictures that its model describes as they come. A task
+can be said (Flight Deck turns it into text; Captain has no recognizer of its own), and how it went is said back in
+the deck's voice or Windows' own; Esc or speaking stops it. "Record what I do" notes a process once, by the names of
+what was done (never a keystroke, never a password), and an agent does it again from Settings › Recordings. With
+away mode on (Settings › Away mode), a task from the phone or a schedule can use the PC, and its questions go to the
+phone too. The results are in `../docs/captain-windows-w5.md`, `../docs/captain-windows-w4.md`,
+`../docs/captain-windows-w3.md`, `../docs/captain-windows-w2.md` and `../docs/captain-windows-w1.md`, and W0's
+measurements, with the bench beside the Mac's, in `../docs/captain-windows-w0.md`.
 
 ## Building
 
@@ -110,6 +114,42 @@ header).
 ```
 set PYTHONUTF8=1
 ..\.venv\Scripts\python.exe checks\channel_check.py
+```
+
+## Voice, recordings and away mode (W5)
+
+```
+CaptainForWindows --selftest-voice [--deck <address> --token <t> --expect deck|pc [--made-in <s>] [--hears]] [--verbose]
+CaptainForWindows --say "<line>" [--pc] [--deck <address> --token <t>] [--volume <0..1>]
+CaptainForWindows --selftest-record [--out <recording.json>] [--pictures <dir>] [--verbose]
+CaptainForWindows --selftest-away [--verbose]
+CaptainForWindows --hands-link -deckURL <address> … [--nobody] [--away]
+```
+
+- `--selftest-voice` checks what is said, whose words are whose, the deck's voice (whole and streamed), Windows'
+  own voice when the deck has none, Esc, and listening. It makes no sound (volume 0) and opens no microphone: the
+  person's voice is made-up sound. `--deck` and `--token` use a deck's voice and ear for real. `--say` says a line
+  aloud, for a person's ears.
+- `--selftest-record` opens the fixture behind your window and checks the recorder on it: the steps it notes,
+  what it never notes, and the hooks' own path (a click with the fixture floating over your window for a moment,
+  and three keys typed into the fixture's password box while it is in front; your window goes back in front at
+  once). `--out` writes a clean recording of the fixture; `--pictures` keeps pictures of the strip and the review
+  window, drawn off the screen.
+- `--selftest-away` checks away mode's rules with a stand-in for the person and the deck; nothing is clicked and
+  the display is never held on.
+- `--hands-link --nobody` has nobody at the PC to answer (its questions run out unless `click:<answer>` comes on
+  its input), and `--away` starts with away mode on; it also reads `away` and `back`.
+
+`checks/voice_check.py` runs the voice self-test against the deck's voice route with a stand-in for the speech
+service, three ways (no key, a key, a deck from before the streamed voice). `checks/away_check.py` is away mode end
+to end: questions from the PC answered in Flight Deck's question dialog, as from a phone. `checks/record_check.py`
+saves the self-test's recording to a private deck and hands it to a real agent, which does it again in a fresh
+fixture; it needs a model (see its header).
+
+```
+set PYTHONUTF8=1
+..\.venv\Scripts\python.exe checks\voice_check.py
+..\.venv\Scripts\python.exe checks\away_check.py
 ```
 
 ## The probe (W0), as the Mac app's hands plan H0

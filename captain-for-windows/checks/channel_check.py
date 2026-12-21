@@ -50,6 +50,7 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 
+from captain_claw import insights  # noqa: E402
 from captain_claw.flight_deck import agent_identity, agent_names, mac_stream, speaker_grants  # noqa: E402
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
 from captain_claw.flight_deck import browser_clip as bc  # noqa: E402
@@ -448,6 +449,11 @@ async def main(binary: str) -> int:
         server.should_exit = True
         await serving
         await db.close()
+        # The mac tool, run here in-process, opened its insights to read what was learned: an open
+        # connection's thread would keep this check from ever exiting.
+        for mgr in (insights._manager, *insights._session_managers.values()):
+            if mgr is not None:
+                await mgr.close()
         set_auth_db(prev)
         shutil.rmtree(TMP, ignore_errors=True)
 

@@ -31,6 +31,18 @@ public sealed class Prefs
     public bool LiveView { get; set; }
     public double LiveEvery { get; set; } = 1;
     public int LiveKeep { get; set; } = 10;
+    /// The voice (Voice/): when Captain listens for the task (off | button | auto), whether what was said is sent by
+    /// itself, and the language it is said in ("" is this PC's).
+    public string VoiceMode { get; set; } = Voice.VoiceMode.Button;
+    public bool VoiceAutoSend { get; set; }
+    public string VoiceLocale { get; set; } = "";
+    /// When a run's end is said aloud (never | voice | always), what the agent is doing too, whose voice (deck | pc),
+    /// which of the deck's voices ("" is its own default), and whether the person may speak over it.
+    public string SpeakMode { get; set; } = Voice.SpeakMode.Voice;
+    public bool SpeakSteps { get; set; } = true;
+    public string SpeakWith { get; set; } = Voice.SpeakWith.Deck;
+    public string SpeakVoice { get; set; } = "";
+    public bool SpeakInterrupt { get; set; }
 
     public static readonly (string Id, string Label)[] TurboPictureWays =
     {
@@ -115,5 +127,10 @@ public sealed class Prefs
         LiveEvery = LiveFrames.FixPace(LiveEvery);
         LiveKeep = LiveFrames.FixKeep(LiveKeep);
         DeckUrl = CleanDeckUrl(DeckUrl) ?? DefaultDeck;
+        if (Voice.VoiceMode.All.All(m => m.Id != VoiceMode)) VoiceMode = Voice.VoiceMode.Button;
+        if (Voice.SpeakMode.All.All(m => m.Id != SpeakMode)) SpeakMode = Voice.SpeakMode.Voice;
+        if (Voice.SpeakWith.All.All(m => m.Id != SpeakWith)) SpeakWith = Voice.SpeakWith.Deck;
+        VoiceLocale ??= "";
+        SpeakVoice ??= "";
     }
 }

@@ -51,7 +51,7 @@ public sealed class DeckError(string message, int status) : Exception(message)
 /// One part of a multipart body.
 public record FormPart(string Name, string Filename, string Type, byte[] Data);
 
-public sealed class DeckClient
+public sealed partial class DeckClient
 {
     public string Base { get; set; } = "";
     public string? Token { get; set; }

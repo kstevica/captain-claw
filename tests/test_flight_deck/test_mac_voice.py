@@ -29,6 +29,7 @@ import json
 from pathlib import Path
 
 import pytest
+import websockets
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -366,22 +367,25 @@ class Ear:
         self.opened.append(row)
         row["config"] = json.loads(await ws.recv())
         words: list[str] = []
-        async for raw in ws:
-            if raw == "":
-                row["ended"] = True
-                if self.mute:
-                    continue
-                last = " ".join(words).capitalize() + "."
-                await ws.send(json.dumps({"tokens": [{"text": last, "is_final": True}]}))
-                await ws.send(json.dumps({"tokens": [], "finished": True}))
-                return
-            row["pieces"] += 1
-            row["bytes"] += len(raw)
-            if self.error:
-                await ws.send(json.dumps({"tokens": [], **self.error}))
-                return
-            words.append(f"word{row['pieces']}")
-            await ws.send(json.dumps({"tokens": [{"text": " ".join(words), "is_final": False}, {"text": "<end>", "is_final": True}]}))
+        try:
+            async for raw in ws:
+                if raw == "":
+                    row["ended"] = True
+                    if self.mute:
+                        continue
+                    last = " ".join(words).capitalize() + "."
+                    await ws.send(json.dumps({"tokens": [{"text": last, "is_final": True}]}))
+                    await ws.send(json.dumps({"tokens": [], "finished": True}))
+                    return
+                row["pieces"] += 1
+                row["bytes"] += len(raw)
+                if self.error:
+                    await ws.send(json.dumps({"tokens": [], **self.error}))
+                    return
+                words.append(f"word{row['pieces']}")
+                await ws.send(json.dumps({"tokens": [{"text": " ".join(words), "is_final": False}, {"text": "<end>", "is_final": True}]}))
+        except websockets.ConnectionClosed:
+            pass        # a deck that lets go when cancelled may close with 1011: gone all the same
         row["gone"] = True
 
 

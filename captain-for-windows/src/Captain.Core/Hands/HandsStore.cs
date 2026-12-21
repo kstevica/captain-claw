@@ -25,6 +25,10 @@ public sealed class HandsStore
         public Dictionary<string, string> Names { get; set; } = new();
         public List<string> Stopped { get; set; } = new();
         public Dictionary<string, string> AgentNames { get; set; } = new();
+        /// Away mode is on until then (UTC; null: off; DateTime.MaxValue: until the person turns it off).
+        public DateTime? AwayUntil { get; set; }
+        public double AwayHours { get; set; } = 8;
+        public bool AwayKeepAwake { get; set; }
     }
 
     readonly object _lock = new();
@@ -43,6 +47,10 @@ public sealed class HandsStore
     public event Action<Working?>? WorkingChanged;
     /// An agent was stopped (its session lets go of its window).
     public event Action<string>? AgentStopped;
+    /// Away mode went on or off, or "keep the display awake" changed.
+    public event Action? AwayChanged;
+    /// The clock away mode goes by (the self-test turns it by hand).
+    public Func<DateTime> Now = () => DateTime.UtcNow;
 
     /// Agents with a session open here.
     public readonly HashSet<string> Active = new();
@@ -88,6 +96,8 @@ public sealed class HandsStore
         {
             if (On == value) return;
             Write(s => s.On = value);
+            // Agents can't use this PC any more: away mode goes with it, and doesn't come back by itself.
+            if (!value) SetAway(false);
             OnChanged?.Invoke(value);
         }
     }
@@ -108,6 +118,57 @@ public sealed class HandsStore
     /// The folder files are passed through, as a full path.
     public string FilesPath => FilesFolder.Trim().Length > 0 ? Path.GetFullPath(Environment.ExpandEnvironmentVariables(FilesFolder.Trim()))
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), FileRules.UsualFolder);
+
+    // ── Away mode (Away.cs) ──
+
+    /// Away mode is on until then (UTC; null: off). Turned on only here, at the PC; kept across a restart.
+    public DateTime? AwayUntil
+    {
+        get => Read(s => s.AwayUntil);
+        set
+        {
+            if (AwayUntil == value) return;
+            Write(s => s.AwayUntil = value);
+            AwayChanged?.Invoke();
+        }
+    }
+
+    /// How long away mode stays on once turned on, in hours (0: until it is turned off).
+    public double AwayHours { get => Read(s => s.AwayHours); set => Write(s => s.AwayHours = value); }
+
+    /// Keep the display awake while away mode is on (a PC that locks itself can't be worked).
+    public bool AwayKeepAwake
+    {
+        get => Read(s => s.AwayKeepAwake);
+        set
+        {
+            if (AwayKeepAwake == value) return;
+            Write(s => s.AwayKeepAwake = value);
+            AwayChanged?.Invoke();
+        }
+    }
+
+    /// Away mode: questions also go to the person's phone, and a task that came from there may use this PC.
+    public bool Away => On && AwayUntil is { } u && u > Now();
+
+    /// Turned on only while agents can use this PC; off is always off.
+    public void SetAway(bool wanted)
+    {
+        if (wanted && !On) return;
+        if (!wanted && AwayUntil == null) return;
+        var hours = AwayHours;
+        AwayUntil = wanted ? (hours > 0 ? Now().AddHours(hours) : DateTime.MaxValue) : null;
+        Note("", "", wanted ? "The person turned away mode on." : "Away mode is off.");
+    }
+
+    /// The time the person chose is over: away mode turns itself off. True when it just did.
+    public bool AwayTick()
+    {
+        if (AwayUntil is not { } until || until > Now()) return false;
+        AwayUntil = null;
+        Note("", "", "Away mode turned itself off: its time is over.");
+        return true;
+    }
 
     // ── Answers, app by app ──
 

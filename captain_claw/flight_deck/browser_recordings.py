@@ -229,6 +229,8 @@ def clean_recording(raw: Any) -> dict[str, Any]:
             raise HTTPException(400, "The recording has no steps.")
         rec = {"name": name, "about": _text(raw.get("about"), MAX_ABOUT_CHARS), "where": mr.WHERE,
                "start_url": "", "site": "", "steps": steps}
+        if bc.desktop_os(raw.get("os")) == "windows":
+            rec["os"] = "windows"            # shown on a PC (Captain for Windows); a Mac's says nothing
         return {**rec, "apps": mr.apps_of(rec)}
     taken: set[str] = set()
     raw_steps = raw.get("steps") if isinstance(raw.get("steps"), list) else []
@@ -697,6 +699,7 @@ def playbook_words(rec: dict, inputs: dict[str, Any] | None = None) -> dict[str,
 def _summary(rec: dict) -> dict[str, Any]:
     return {"id": rec["id"], "name": rec["name"], "about": rec.get("about", ""), "site": rec.get("site", ""),
             "where": mr.WHERE if mr.is_mac(rec) else "browser", "apps": mr.apps_of(rec) if mr.is_mac(rec) else [],
+            "os": mr.os_of(rec) if mr.is_mac(rec) else "",
             "start_url": rec.get("start_url", ""), "steps": len(rec["steps"]), "asks": asks(rec),
             "asks_during": [a["label"] for a in asks(rec, ASK_DURING)],
             "agent_decides": [a["label"] for a in asks(rec, ASK_AGENT)],
@@ -716,11 +719,14 @@ def _find(user_id: str, rec_id: str) -> tuple[list[dict], dict]:
 
 
 @router.get("")
-async def list_recordings(where: str = "", user: dict = Depends(bc.get_clip_user)):
+async def list_recordings(where: str = "", os: str = "", user: dict = Depends(bc.get_clip_user)):
     """The person's recordings, the newest first: the browser's — or, with
-    ``where=mac``, what was shown on the Mac (each app lists its own)."""
+    ``where=mac``, what was shown on a computer: the Mac's, or with
+    ``os=windows`` the PC's (each app lists its own)."""
     on_mac = where == mr.WHERE
-    items = sorted((r for r in load_all(str(user["id"])) if mr.is_mac(r) == on_mac),
+    machine = bc.desktop_os(os) or "mac"
+    items = sorted((r for r in load_all(str(user["id"]))
+                    if mr.is_mac(r) == on_mac and (not on_mac or mr.os_of(r) == machine)),
                    key=lambda r: str(r.get("updated_at") or ""), reverse=True)
     return {"recordings": [_summary(r) for r in items]}
 
@@ -747,7 +753,7 @@ async def save_recording(body: dict[str, Any] = Body(...), user: dict = Depends(
             raise HTTPException(409, f"You have {MAX_RECORDINGS} recordings — delete one first.")
         rec = {"id": "rec_" + secrets.token_hex(6), "created_at": now, "runs": 0}
         items.append(rec)
-    elif mr.is_mac(rec) != mr.is_mac(clean):
+    elif mr.is_mac(rec) != mr.is_mac(clean) or mr.os_of(rec) != mr.os_of(clean):
         raise HTTPException(400, "A recording stays where it was shown: save this one as a new recording.")
     rec.update(clean)
     rec["updated_at"] = now
@@ -874,7 +880,7 @@ async def start_run(user: dict, rec_id: str, body: dict[str, Any],
     })
     host, port = str(agent.get("host") or "localhost"), int(agent["port"])
     run.aio = asyncio.create_task(_follow(run, turn, host, port, bc._agent_auth(port), browser,
-                                          bc.SCREEN_SOURCE if on_mac else "browser"))
+                                          (bc.SCREEN_SOURCES[mr.os_of(rec)] if on_mac else "browser")))
     rec["runs"] = int(rec.get("runs") or 0) + 1
     rec["last_run_at"] = bc._now_iso()
     try:

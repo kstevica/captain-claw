@@ -1,5 +1,6 @@
-// Captain Settings: Flight Deck (address, pairing, the agent), Trigger (the held key), What it reads, Hands
-// (SettingsHands.cs), Turbo and Live view (SettingsSpeed.cs), General.
+// Captain Settings: Flight Deck (address, pairing, the agent), Trigger (the held key), What it reads, Voice
+// (SettingsVoice.cs), Hands (SettingsHands.cs), Turbo and Live view (SettingsSpeed.cs), Away mode (SettingsAway.cs),
+// Recordings (SettingsRecordings.cs), General.
 // Port of the ask side of SettingsView.swift, in its words.
 
 using System.Windows;
@@ -24,7 +25,7 @@ sealed partial class SettingsWindow : Window
 
     double S => _b.Prefs.TextSize;
 
-    public SettingsWindow(Brain b, HandsParts? hands = null)
+    public SettingsWindow(Brain b, HandsParts? hands = null, RecordUi? record = null)
     {
         _b = b;
         Title = "Captain Settings";
@@ -52,13 +53,22 @@ sealed partial class SettingsWindow : Window
         _tabs.Items.Add(Page("Flight Deck", "deck", DeckPage()));
         _tabs.Items.Add(Page("Trigger", "trigger", TriggerPage()));
         _tabs.Items.Add(Page("What it reads", "reads", ReadsPage()));
+        _tabs.Items.Add(Page("Voice", "voice", VoicePage()));
         if (hands != null)
         {
             _tabs.Items.Add(Page("Hands", "hands", HandsPage(hands)));
             _tabs.Items.Add(Page("Turbo", "turbo", TurboPage(hands)));
             _tabs.Items.Add(Page("Live view", "live", LiveViewPage(hands)));
+            _tabs.Items.Add(Page("Away mode", "away", AwayPage(hands)));
+            if (record != null) _tabs.Items.Add(Page("Recordings", "recordings", RecordingsPage(hands, record)));
         }
         _tabs.Items.Add(Page("General", "general", GeneralPage()));
+
+        // The recordings are asked of the deck when their page is shown.
+        _tabs.SelectionChanged += (_, e) =>
+        {
+            if (e.OriginalSource == _tabs && _tabs.SelectedItem is TabItem { Tag: "recordings" }) _ = _loadRecordings?.Invoke();
+        };
 
         var root = new DockPanel();
         DockPanel.SetDock(_overview, Dock.Top);
@@ -72,8 +82,11 @@ sealed partial class SettingsWindow : Window
 
     public void Show(string page)
     {
+        var was = _tabs.SelectedItem;
         foreach (TabItem t in _tabs.Items) if ((string)t.Tag == page) _tabs.SelectedItem = t;
         if (page == "deck" && _b.Connected) _ = _b.RefreshMe();   // the agents, read again
+        // Already showing: asked again (a recording just saved, or one run since).
+        if (page == "recordings" && was == _tabs.SelectedItem) _ = _loadRecordings?.Invoke();
         Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();

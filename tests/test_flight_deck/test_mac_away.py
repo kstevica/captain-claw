@@ -169,8 +169,8 @@ async def deck(tmp_path: Path, monkeypatch):
 class FakeMac:
     """The app's side of the socket: says hello (away or not), answers requests, keeps what it is told."""
 
-    def __init__(self, url: str, token: str, *, away: bool | None = True):
-        self.url, self.token, self.away = url, token, away
+    def __init__(self, url: str, token: str, *, away: bool | None = True, hello: dict | None = None):
+        self.url, self.token, self.away, self.hello = url, token, away, hello or {}
         self.welcome: dict = {}
         self.acts: list[dict] = []
         self.other: list[dict] = []
@@ -182,6 +182,7 @@ class FakeMac:
         hello = {"type": "hello", "token": self.token, "mac": "Studio Mac", "version": "0.4.0", "stopped": []}
         if self.away is not None:              # None: an app from before away mode says nothing about it
             hello["away"] = self.away
+        hello.update(self.hello)
         await self.ws.send(json.dumps(hello))
         self.welcome = json.loads(await self.ws.recv())
         assert self.welcome["type"] == "welcome"
@@ -632,3 +633,30 @@ async def test_an_older_app_gets_words_that_fit_it(deck):
         out = await _act(deck["client"], "telegram")
         assert out["code"] == "away_off" and "is older and has none" in out["error"] and "Settings" not in out["error"]
         assert (await _act(deck["client"], "web"))["ok"] is True and len(mac.acts) == 1
+
+
+async def test_a_pcs_away_mode_speaks_of_the_pc(deck):
+    """W5: Captain for Windows has away mode too. What the agent, the dialog, the bell and Telegram say names the
+    PC and its app, never a Mac."""
+    deck["link_telegram"]("alice", TG_ALICE)
+    c = deck["client"]
+    raw = await deck["pat"](name="Desktop · Desk PC")
+    async with FakeMac(deck["ws"], raw, away=False, hello={"machine": "Desk PC", "os": "windows"}) as pc:
+        out = await _act(c, "telegram")
+        assert out["code"] == "away_off" and out["error"] == mh.AWAY_OFF_PC.format("Telegram") and out["os"] == "windows"
+        assert pc.acts == []
+        await pc.send({"type": "state", "working": None, "away": True})
+        await _until(lambda: next(iter(mh._CONNS["alice"])).away)
+        assert (await _act(c, "telegram"))["ok"] is True and pc.acts[-1].get("from") == "Telegram"
+        ask = await _open(deck, pc)
+        assert ask["title"] == "Your PC (Desk PC)" and ask["detail"] == {"kind": "mac_app", "mac": "Desk PC"}
+        assert "“Always” and “Never” are said at the PC" in ask["questions"][0]["help"]
+        assert deck["rung"][-1]["body"] == "Your PC (Desk PC) asks while you're away. Answer in Flight Deck, or at the PC."
+        sent = await _until(lambda: [x for x in deck["tg"] if x["method"] == "sendMessage"])
+        text = sent[0]["body"]["text"]
+        assert "Your PC (Desk PC) asks while you're away" in text and "said at the PC" in text and "Mac" not in text
+        await pc.send({"type": "ask_over", "id": "q_0123456789abcdef", "why": "answered_here"})
+        edit = await _until(lambda: [x for x in deck["tg"] if x["method"] == "editMessageText"])
+        assert edit[-1]["body"]["text"].endswith("Answered at the PC.")
+    for words in (mh.AWAY_OFF_PC, mh.AWAY_PC):
+        assert "Mac" not in words and "Captain for Windows" in words

@@ -235,3 +235,48 @@ def test_an_agent_is_offered_a_mac_recording_as_one_for_the_mac_tool():
     assert list(book["inputs"]) == ["m3"]
     words = br.playbook_words(rec, {"m3": "Globex"})
     assert "3. Put “Globex” into the text field “Customer” — in “Ledger”, window “New invoice”" in words["lines"]
+
+
+def test_a_pcs_recording_is_marked_and_its_run_speaks_of_the_pc():
+    """Captain for Windows records the same way: its recording says it is a PC's, and a run of it never says Mac."""
+    rec = br.clean_recording({"name": "Monthly invoice", "where": "mac", "os": "windows", "steps": STEPS})
+    assert rec["os"] == "windows" and mr.is_pc(rec) and mr.os_of(_rec()) == "mac" and "os" not in _rec()
+    assert br.clean_recording({"name": "x", "where": "mac", "os": "linux", "steps": STEPS}).get("os") is None
+    turn = mr.compose_run_turn(rec, "vfs:screen-clips/run/", inputs={"m3": "Globex"}, owner="Alice", mac="Alice's PC",
+                               hands=False)
+    words = " ".join([turn["content"], *turn["attachment_notes"], *turn["context_notes"]])
+    assert turn["content"].startswith("▶️ Do this on my PC: “Monthly invoice”") and "on my own PC" in words
+    assert "Agents can use this PC" in turn["attachment_notes"][1] and "Captain for Windows" in words
+    assert "Mac" not in words and "On the PC, in “Ledger”" in mr.recording_markdown(rec)
+
+
+@pytest.mark.asyncio
+async def test_each_computer_lists_its_own_recordings_and_a_pcs_run_comes_from_the_pc(rdeck):
+    c = rdeck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, rdeck['jwt'])}"}
+    mac = (await c.post("/fd/clip/recordings", headers=pat, json={"name": "On the Mac", "where": "mac", "steps": STEPS})).json()
+    pc = (await c.post("/fd/clip/recordings", headers=pat,
+                       json={"name": "On the PC", "where": "mac", "os": "windows", "steps": STEPS})).json()
+    assert pc["os"] == "windows" and mac["os"] == "mac"
+    assert [r["name"] for r in (await c.get("/fd/clip/recordings?where=mac", headers=pat)).json()["recordings"]] == ["On the Mac"]
+    mine = (await c.get("/fd/clip/recordings?where=mac&os=windows", headers=pat)).json()["recordings"]
+    assert [(r["name"], r["os"]) for r in mine] == [("On the PC", "windows")]
+    # A Mac's recording doesn't become a PC's (nor the other way round).
+    assert (await c.post("/fd/clip/recordings", headers=pat, json={
+        "id": mac["id"], "name": "x", "where": "mac", "os": "windows", "steps": STEPS})).status_code == 400
+
+    res = await c.post(f"/fd/clip/recordings/{pc['id']}/run", headers=pat,
+                       json={"agent": "scout", "inputs": {"m3": "Globex"}, "browser": "Alice's PC"})
+    assert res.status_code == 200, res.text
+    sent = res.json()
+    await _until_done(c, pat, sent["clip_id"])
+    frame = rdeck["agent"].frames[-1]
+    assert frame["source"] == "browser:windows" and frame["content"].startswith("▶️ Do this on my PC: “On the PC”")
+    follow = await c.post("/fd/clip/send", headers=pat, files=[("meta", ("meta.json", json.dumps(
+        {"kind": "screen", "os": "windows", "agent": "scout", "action": "ask", "note": "Again", "browser": "Alice's PC",
+         "follow_up": {"folder": sent["folder"]}, "screen": {"app": "", "window": "On the PC"}}).encode(), "application/json"))])
+    assert follow.status_code == 200, follow.text
+    await _until_done(c, pat, follow.json()["clip_id"])
+    again = rdeck["agent"].frames[-1]
+    assert again["content"].startswith("▶️ About the recording you ran for me on my PC: “On the PC”")
+    assert "Mac" not in " ".join([again["content"], *again["attachment_notes"]])
