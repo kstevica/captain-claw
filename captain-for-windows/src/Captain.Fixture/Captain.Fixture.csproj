@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Test windows of known controls that write down what happened to them (the Mac app fixture). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RootNamespace>Captain.Fixture</RootNamespace>
+    <AssemblyName>Captain.Fixture</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WPF and WinForms share class names; each file says which it means. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+</Project>

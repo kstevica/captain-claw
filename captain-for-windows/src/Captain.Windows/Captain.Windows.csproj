@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows layer: UI Automation, input, window handling, capture, OCR. -->
+  <PropertyGroup>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>Captain.Windows</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- UI Automation's COM interface as a type library import. FlaUI's UIA3 layer sits on the same package. -->
+    <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
+  </ItemGroup>
+</Project>

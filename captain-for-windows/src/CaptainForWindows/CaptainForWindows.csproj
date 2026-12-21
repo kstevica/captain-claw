@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Captain for Windows. In W0 it is only the probe (no window of its own yet): run it with a flag.
+       From W1 it becomes the tray app (WinExe), and the probe flags stay for debug builds only. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RootNamespace>CaptainForWindows</RootNamespace>
+    <AssemblyName>CaptainForWindows</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Captain.Windows\Captain.Windows.csproj" />
+  </ItemGroup>
+</Project>
