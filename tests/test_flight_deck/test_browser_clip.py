@@ -945,8 +945,11 @@ def test_a_desktop_app_says_its_os_and_its_turns_come_from_it():
 
 
 @pytest.mark.asyncio
-async def test_a_pc_pairs_as_captain_for_windows_and_is_listed_as_one(deck):
+async def test_a_pc_pairs_as_captain_for_windows_and_is_listed_as_one(deck, monkeypatch):
     c, jwt = deck["client"], deck["jwt"]
+    # A deck that hands out no Windows app (no build of its own here, no release to link to).
+    monkeypatch.setattr(bc, "win_app_zip", lambda: None)
+    monkeypatch.delenv("FD_WIN_APP_URL", raising=False)
     start = (await c.post("/fd/clip/pair", json={"browser": "Captain for Windows on Desk PC", "kind": "desktop",
                                                   "os": "windows"})).json()
     info = (await c.get(f"/fd/browsers/pair?code={start['code']}", headers=jwt)).json()
@@ -966,9 +969,11 @@ async def test_a_pc_pairs_as_captain_for_windows_and_is_listed_as_one(deck):
     assert rows["Captain for Windows on Desk PC"]["os"] == "windows"
     assert rows["Captain for Mac on Studio"]["os"] == "mac"
 
-    # Asking who it is: its version is kept, and it hears nothing about the Mac app (nor an extension's).
+    # Asking who it is: its version is kept, and it hears nothing about the Mac app (nor an extension's), only
+    # that this deck hands out no Windows app.
     me = (await c.get("/fd/clip/me?v=0.1.0&os=windows", headers=pc)).json()
     assert "mac_app" not in me and me["extension"]["yours"] == "" and me["screen"]["folder"] == "screen-clips"
+    assert me["win_app"] == {"version": "", "yours": "0.1.0", "state": "", "signed": "", "download": False, "own": False}
     row = (await c.get("/fd/browsers", headers=jwt)).json()["browsers"]
     row = next(b for b in row if b["name"] == "Captain for Windows on Desk PC")
     assert row["version"] == "0.1.0" and row["version_state"] == "" and row["os"] == "windows"
@@ -1606,3 +1611,79 @@ async def test_a_message_added_while_the_quick_way_works_goes_to_the_full_agent(
     assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "And once more"})).json()["taken"] == "soon"
     done = await _until_done(c, pat, clip)
     assert (done["result"], done["unsaid"]) == ("Clicked.", ["And once more"])
+
+
+# ── Captain for Windows: the deck's own build, the version it hands out, each PC's own (W6, D6) ──
+
+
+def _built_win_app(tmp_path, monkeypatch, body=b"PK-pc", **told):
+    """A deck with its own Windows build: the zip, and the file build.ps1 writes beside it."""
+    import hashlib
+
+    built = tmp_path / "Captain-for-Windows.zip"
+    built.write_bytes(body)
+    desc = {"version": "0.2.0", "build": "202612210900", "signed": "Example Publisher", "notarized": False,
+            "sha256": hashlib.sha256(body).hexdigest(), **told}
+    (tmp_path / "Captain-for-Windows.json").write_text(json.dumps(desc), encoding="utf-8")
+    monkeypatch.setattr(bc, "_win_app_seen", None)
+    monkeypatch.setattr(bc, "win_app_zip", lambda: built)
+    return built, desc
+
+
+def test_the_deck_knows_which_windows_app_it_hands_out(tmp_path, monkeypatch):
+    built, desc = _built_win_app(tmp_path, monkeypatch)
+    assert bc.win_app_info() == {**desc, "source": "build"}
+    assert bc.win_app_note("0.1.1") == {"version": "0.2.0", "yours": "0.1.1", "state": "update", "signed": "Example Publisher",
+                                        "download": True, "own": True}
+    assert bc.win_app_note("0.2")["state"] == "same" and bc.win_app_note("0.3.0")["state"] == "ahead"
+    assert bc.win_app_note("dev")["state"] == "" and bc.win_app_note(None)["yours"] == ""
+    # Another zip beside the description isn't described: no version, no signer.
+    built.write_bytes(b"PK-something-else")
+    other = bc.win_app_info()
+    assert other["version"] == "" and other["signed"] == "" and other["source"] == "build"
+    # The Mac's and the PC's builds are told apart.
+    monkeypatch.setattr(bc, "mac_app_zip", lambda: None)
+    monkeypatch.setenv("FD_MAC_APP_URL", "")
+    assert bc.mac_app_info() == {} and bc.win_app_info()["source"] == "build"
+
+    # No build of its own and no release yet: nothing is handed out, and nothing is linked to.
+    monkeypatch.setattr(bc, "win_app_zip", lambda: None)
+    monkeypatch.delenv("FD_WIN_APP_URL", raising=False)
+    assert bc.WIN_APP_RELEASE_URL == "" and bc.win_app_info() == {}
+    assert bc.win_app_note("0.1.0") == {"version": "", "yours": "0.1.0", "state": "", "signed": "", "download": False, "own": False}
+    # A release the deck is told to send people to: its version is read from the address (win-v tags).
+    monkeypatch.setenv("FD_WIN_APP_URL", "https://downloads.example.com/win-v0.9.0/Captain-for-Windows.zip")
+    assert bc.win_app_info()["version"] == "0.9.0" and bc.win_app_info()["source"] == "release"
+    assert bc.win_app_note("0.8.0")["state"] == "update" and bc.win_app_note("1.0.0")["state"] == ""
+    monkeypatch.setenv("FD_WIN_APP_URL", "http://downloads.example.com/Captain-for-Windows.zip")   # not https: nowhere
+    assert bc.win_app_info() == {}
+
+
+@pytest.mark.asyncio
+async def test_the_windows_app_comes_from_the_deck_and_pcs_are_listed_against_it(deck, tmp_path, monkeypatch):
+    c, jwt = deck["client"], deck["jwt"]
+    built, _ = _built_win_app(tmp_path, monkeypatch)
+    got = await c.get("/fd/clip/win-app.zip")
+    assert got.status_code == 200 and got.content == b"PK-pc"
+    listed = (await c.get("/fd/browsers", headers=jwt)).json()
+    assert listed["win_app"] is True and listed["win_app_version"] == "0.2.0" and listed["win_app_signed"] == "Example Publisher"
+
+    # A PC that says its version is listed against the deck's Windows build, never against the Mac's.
+    start = (await c.post("/fd/clip/pair", json={"browser": "Captain for Windows on Desk PC", "kind": "desktop",
+                                                  "os": "windows"})).json()
+    await c.post("/fd/browsers/pair", json={"code": start["code"]}, headers=jwt)
+    pc = {"Authorization": f"Bearer {(await c.get('/fd/clip/pair/' + start['pair_id'])).json()['token']}"}
+    me = (await c.get("/fd/clip/me?v=0.1.0&os=windows", headers=pc)).json()
+    assert me["win_app"]["state"] == "update" and me["win_app"]["version"] == "0.2.0" and "mac_app" not in me
+    row = next(b for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"] if b["name"] == "Captain for Windows on Desk PC")
+    assert row["version"] == "0.1.0" and row["version_state"] == "update" and row["os"] == "windows"
+
+    # Without a build or a release: nothing to download, said plainly.
+    monkeypatch.setattr(bc, "win_app_zip", lambda: None)
+    monkeypatch.delenv("FD_WIN_APP_URL", raising=False)
+    got = await c.get("/fd/clip/win-app.zip")
+    assert got.status_code == 404 and "build.ps1" in got.text
+    assert (await c.get("/fd/browsers", headers=jwt)).json()["win_app"] is False
+    monkeypatch.setenv("FD_WIN_APP_URL", "https://downloads.example.com/win-v0.9.0/Captain-for-Windows.zip")
+    got = await c.get("/fd/clip/win-app.zip", follow_redirects=False)
+    assert got.status_code == 302 and got.headers["location"].endswith("/win-v0.9.0/Captain-for-Windows.zip")

@@ -217,8 +217,16 @@ sealed class Panel : Window
         grip.DragCompleted += (_, _) => { _b.Prefs.PanelHeight = Prefs.ClampHeight(Height); _b.SavePrefs(); };
         var root = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
+        // A stream that is on, or just ended by itself (GoLiveUi.cs).
+        if (b.Live != null)
+        {
+            var bar = new StreamBar(b.Live, Size, () => b.OpenSettings?.Invoke("golive"));
+            DockPanel.SetDock(bar, Dock.Top);
+            root.Children.Add(header);
+            root.Children.Add(bar);
+        }
+        else root.Children.Add(header);
         DockPanel.SetDock(grip, Dock.Bottom);
-        root.Children.Add(header);
         root.Children.Add(grip);
         root.Children.Add(body);
         Content = new Border { BorderBrush = Theme.Line, BorderThickness = new Thickness(1), Child = root };
@@ -281,6 +289,8 @@ sealed class Panel : Window
     const int GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80;
 
     IntPtr Hwnd => new WindowInteropHelper(this).EnsureHandle();
+    /// The panel's window, for a stream's picture of it.
+    public IntPtr Handle => Hwnd;
 
     void Chrome()
     {

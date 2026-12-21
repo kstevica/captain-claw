@@ -992,7 +992,7 @@ async def list_browsers(user: dict = Depends(get_current_user)):
     searching = {c.token_id: list(c.search_engines) for c in live}
     reading = {c.token_id for c in live if c.reads_pages}
     served, seen = extension_version(), seen_versions()
-    mac_app = mac_app_info()
+    mac_app, win_app = mac_app_info(), win_app_info()
     out = []
     for r in rows:
         kind = token_kind(r.get("name"))
@@ -1009,11 +1009,11 @@ async def list_browsers(user: dict = Depends(get_current_user)):
             row["version"] = str((seen.get(str(r["id"])) or {}).get("version") or "")
             row["version_state"] = version_state(row["version"], served)
         elif kind == "desktop":
-            # Captain for Mac says its version when it connects (mac_hands) and when it asks who it is.
-            # Captain for Windows too; this deck has no Windows app to hand out yet, so it stands against nothing.
+            # Captain for Mac and Captain for Windows say their version when they connect (mac_hands) and when
+            # they ask who they are; each stands against the app this deck hands out for its OS.
             row["os"] = os_name
             row["version"] = str((seen.get(str(r["id"])) or {}).get("version") or "")
-            row["version_state"] = mac_app_state(row["version"], mac_app) if os_name == "mac" else ""
+            row["version_state"] = mac_app_state(row["version"], win_app if os_name == "windows" else mac_app)
         out.append(row)
     from captain_claw.flight_deck.agent_names import display_name
     from captain_claw.flight_deck.browser_hands import agent_browser_rows
@@ -1025,6 +1025,8 @@ async def list_browsers(user: dict = Depends(get_current_user)):
                     "agents_can_use": r["id"] in lent, "agent": r.get("slug")})
     return {"browsers": out, "mac_app": mac_app_zip() is not None or bool(mac_app_url()),
             "mac_app_version": mac_app.get("version", ""), "mac_app_notarized": bool(mac_app.get("notarized")),
+            "win_app": win_app_zip() is not None or bool(win_app_url()),
+            "win_app_version": win_app.get("version", ""), "win_app_signed": str(win_app.get("signed") or ""),
             "extension_version": served}
 
 
@@ -1187,12 +1189,13 @@ async def clip_me(request: Request, v: str = "", os: str = "", user: dict = Depe
     except Exception:
         pass
     if kind == "desktop":
-        # Captain for Mac: ``v`` is the app's version, answered with the app this deck hands out. Captain for
-        # Windows: the deck has no Windows app to hand out yet. Either way ``v`` is never an extension's.
+        # ``v`` is the desktop app's version, answered with the app this deck hands out for its OS; it is never
+        # an extension's.
         mac_note = mac_app_note(v) if os_name != "windows" else None
+        win_note = win_app_note(v) if os_name == "windows" else None
         v = ""
     else:
-        mac_note = None
+        mac_note = win_note = None
 
     try:
         cfg = await srv._get_system_config()
@@ -1206,6 +1209,7 @@ async def clip_me(request: Request, v: str = "", os: str = "", user: dict = Depe
         "limits": {"file_bytes": MAX_FILE_BYTES, "clip_bytes": MAX_CLIP_BYTES, "files": MAX_FILES},
         "extension": extension_note(v),
         **({"mac_app": mac_note} if mac_note is not None else {}),
+        **({"win_app": win_note} if win_note is not None else {}),
         # Searches through this browser: the engine the person picked in Flight
         # Deck (None = off), so the panel can ask Chrome for that site once.
         "search": await search_note(str(user["id"])),
@@ -2460,17 +2464,25 @@ def mac_app_info() -> dict:
         m = _MAC_RELEASE_VERSION_RE.search(url)
         return {"version": m.group(1) if m else "", "build": "", "signed": "", "sha256": "", "source": "release",
                 "notarized": MAC_APP_RELEASE_NOTARIZED and url == MAC_APP_RELEASE_URL}
+    info, _mac_app_seen = _build_info(src, _mac_app_seen)
+    return info
+
+
+def _build_info(src: Path, seen: tuple | None) -> tuple[dict, tuple | None]:
+    """A desktop app this checkout built (a zip, and the file its build script writes beside it), as
+    ``{"version", "build", "signed", "notarized", "sha256", "source": "build"}``; ``{}`` when the zip can't be
+    read. *seen* is the last answer with what it was worked out from; the one to keep is handed back."""
     try:
         stat = src.stat()
     except OSError:
-        return {}
+        return {}, seen
     try:   # the description is part of the key: it can arrive after the zip (a build, a copy to the deck's host)
         told_at = src.with_suffix(".json").stat().st_mtime
     except OSError:
         told_at = None
     key = (str(src), stat.st_mtime, stat.st_size, told_at)
-    if _mac_app_seen is not None and _mac_app_seen[0] == key:
-        return dict(_mac_app_seen[1])
+    if seen is not None and seen[0] == key:
+        return dict(seen[1]), seen
     info = {"version": "", "build": "", "signed": "", "notarized": False, "sha256": "", "source": "build"}
     try:
         told = json.loads(src.with_suffix(".json").read_text("utf-8"))
@@ -2485,19 +2497,18 @@ def mac_app_info() -> dict:
                 for block in iter(lambda: fh.read(1 << 20), b""):
                     digest.update(block)
         except OSError:
-            return {}
+            return {}, seen
         info["sha256"] = digest.hexdigest()
         # The file describes one zip: another zip beside it (rebuilt by hand, copied in) isn't described.
         if str(told.get("sha256") or "").lower() == info["sha256"]:
             version = one_line(told.get("version"), 20)
             info.update(version=version if _version_key(version) else "", build=one_line(told.get("build"), 20),
                         signed=one_line(told.get("signed"), 120), notarized=told.get("notarized") is True)
-    _mac_app_seen = (key, info)
-    return dict(info)
+    return dict(info), (key, info)
 
 
 def mac_app_state(yours: str, info: dict) -> str:
-    """How a Mac's app stands against the one this deck hands out. "ahead"
+    """How a Mac's (or a PC's) app stands against the one this deck hands out. "ahead"
     is said only of the deck's own build: a deck that only links to a release
     isn't behind because the link is."""
     state = version_state(yours, info.get("version", ""))
@@ -2535,6 +2546,72 @@ async def mac_app_download():
     if url:
         return RedirectResponse(url, status_code=302)
     raise HTTPException(404, "This deck has no build of Captain for Mac — run captain-for-mac/build.sh on it.")
+
+
+# Captain for Windows as published on GitHub: its own releases are tagged ``win-v*`` and are prereleases, never
+# "latest" (the desktop app reads latest for its updates). None is published yet, so a deck without its own build
+# hands out nothing until a release moves this.
+WIN_APP_RELEASE_URL = ""
+_WIN_RELEASE_VERSION_RE = re.compile(r"/win-v(\d+(?:\.\d+){0,3})/")
+_win_app_seen: tuple[tuple[str, float, int], dict] | None = None
+
+
+def win_app_url() -> str:
+    """Where a deck without its own build sends people for Captain for Windows:
+    ``FD_WIN_APP_URL`` (empty = nowhere), else the GitHub release (none yet)."""
+    import os
+
+    url = os.environ.get("FD_WIN_APP_URL", WIN_APP_RELEASE_URL).strip()
+    return url if url.startswith("https://") else ""
+
+
+def win_app_info() -> dict:
+    """The Captain for Windows this deck hands out, as :func:`mac_app_info` says the Mac's: ``source`` is
+    ``build`` (``captain-for-windows/build.ps1``'s zip, described by ``Captain-for-Windows.json`` beside it) or
+    ``release``; ``signed`` is the signer's name ("" when the build isn't signed). ``{}`` when it hands out none."""
+    global _win_app_seen
+    src = win_app_zip()
+    if src is None:
+        url = win_app_url()
+        if not url:
+            return {}
+        m = _WIN_RELEASE_VERSION_RE.search(url)
+        return {"version": m.group(1) if m else "", "build": "", "signed": "", "notarized": False, "sha256": "",
+                "source": "release"}
+    info, _win_app_seen = _build_info(src, _win_app_seen)
+    return info
+
+
+def win_app_note(yours: Any) -> dict:
+    """What Captain for Windows is told about itself (as :func:`mac_app_note`): the version this deck hands out,
+    how the PC's own stands against it, and who signed the deck's copy."""
+    info = win_app_info()
+    yours = one_line(yours, 20)
+    return {"version": info.get("version", ""), "yours": yours, "state": mac_app_state(yours, info),
+            "signed": str(info.get("signed") or ""), "download": bool(info), "own": info.get("source") == "build"}
+
+
+def win_app_zip() -> Path | None:
+    """Captain for Windows, zipped by ``captain-for-windows/build.ps1`` in this checkout."""
+    here = Path(__file__).resolve()
+    for base in (here.parents[2], here.parents[1]):
+        cand = base / "captain-for-windows" / "out" / "Captain-for-Windows.zip"
+        if cand.is_file():
+            return cand
+    return None
+
+
+@router.get("/win-app.zip")
+async def win_app_download():
+    """Captain for Windows for this deck's people: unzip, run Captain for Windows.exe.
+    This checkout's own build when it has one, else the GitHub release (when there is one)."""
+    src = win_app_zip()
+    if src is not None:
+        return FileResponse(src, media_type="application/zip", filename="Captain-for-Windows.zip")
+    url = win_app_url()
+    if url:
+        return RedirectResponse(url, status_code=302)
+    raise HTTPException(404, "This deck has no build of Captain for Windows — run captain-for-windows/build.ps1 on it.")
 
 
 @router.get("/extension.zip")

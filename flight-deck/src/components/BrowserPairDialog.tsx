@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, Globe, Loader2, Monitor, X } from 'lucide-react'
 import { decidePair, pairCodeFromLocation, pairInfo, PAIR_PATH, type PairInfo } from '../services/browserClip'
 
-// <deck>/connect-browser#<code>: Captain for Chrome (or Captain for Mac)
+// <deck>/connect-browser#<code>: Captain for Chrome (or Captain for Mac, or Captain for Windows)
 // asks to be connected to this account. The person checks the code matches the one in the extension
 // and approves (or turns it away). Read at load, so a sign-in in between
 // doesn't lose it.
@@ -28,7 +28,10 @@ export default function BrowserPairDialog() {
   if (!open) return null
 
   const mac = info?.kind === 'desktop'
-  const product = mac ? 'Captain for Mac' : 'Captain for Chrome'
+  // A desktop app says its OS when it asks to be connected; Captain for Mac says none.
+  const pc = mac && info?.os === 'windows'
+  const product = pc ? 'Captain for Windows' : mac ? 'Captain for Mac' : 'Captain for Chrome'
+  const machine = pc ? 'PC' : 'Mac'
 
   const close = () => {
     setOpen(false)
@@ -69,13 +72,15 @@ export default function BrowserPairDialog() {
                 <div className="font-medium text-zinc-100">Connected</div>
                 <p className="text-zinc-400">
                   {mac
-                    ? 'Go back to Captain for Mac — it is ready: hold fn or click its menu-bar icon. You can close this tab.'
+                    ? pc
+                      ? 'Go back to Captain for Windows — it is ready: hold its key or click its icon by the clock. You can close this tab.'
+                      : 'Go back to Captain for Mac — it is ready: hold fn or click its menu-bar icon. You can close this tab.'
                     : 'Go back to the page you were on — Captain is ready in the side panel. You can close this tab.'}
                 </p>
               </div>
             </div>
           ) : done === 'denied' ? (
-            <p className="text-zinc-400">Turned away — {mac ? 'that Mac' : 'that browser'} was not connected.</p>
+            <p className="text-zinc-400">Turned away — {mac ? `that ${machine}` : 'that browser'} was not connected.</p>
           ) : error && !info ? (
             <div className="flex items-start gap-2 text-red-600 dark:text-red-400"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>
           ) : !info ? (
@@ -85,7 +90,7 @@ export default function BrowserPairDialog() {
               <p className="text-zinc-300">
                 {mac ? (
                   <>
-                    <b className="text-zinc-100">{info.browser}</b> wants to send what's on that Mac's screen to your agents — the text of
+                    <b className="text-zinc-100">{info.browser}</b> wants to send what's on that {machine}'s screen to your agents — the text of
                     the app you're in, your selection and, if you turn it on, a screenshot. It will be able to list your agents, send them
                     that, and read their answers — as you.
                   </>
@@ -109,7 +114,7 @@ export default function BrowserPairDialog() {
               {!info.same_network && (
                 <div className="flex items-start gap-2 rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  This request came from another network than yours. Only approve it if you just pressed Connect {mac ? 'in Captain for Mac' : 'in your own browser'}.
+                  This request came from another network than yours. Only approve it if you just pressed Connect {mac ? `in ${product}` : 'in your own browser'}.
                 </div>
               )}
               {error && <div className="text-xs text-red-600 dark:text-red-400">{error}</div>}

@@ -57,6 +57,8 @@ export interface PairInfo {
   code: string
   browser: string
   kind?: ClipKind
+  /** A desktop app's OS ('windows' for Captain for Windows; '' for Captain for Mac, which says none). */
+  os?: string
   ip: string
   user_agent: string
   created_at: string
@@ -66,19 +68,23 @@ export interface PairInfo {
 
 export const EXTENSION_ZIP = '/fd/clip/extension.zip'
 export const MAC_APP_ZIP = '/fd/clip/mac-app.zip'
+export const WIN_APP_ZIP = '/fd/clip/win-app.zip'
 export const PAIR_PATH = '/connect-browser'
 
 export const listBrowsers = () => fdFetch<{ browsers: ConnectedBrowser[] }>('/fd/browsers').then((r) => r.browsers)
 
-/** The connected browsers and Macs, and whether this deck has Captain for Mac to hand out. */
+/** The connected browsers, Macs and PCs, and whether this deck has Captain for Mac and Captain for Windows to hand out. */
 export const listConnections = () =>
   fdFetch<{
     browsers: ConnectedBrowser[]; mac_app?: boolean; mac_app_version?: string; mac_app_notarized?: boolean; extension_version?: string
+    win_app?: boolean; win_app_version?: string; win_app_signed?: string
   }>('/fd/browsers')
     .then((r) => ({
       browsers: r.browsers, macApp: !!r.mac_app, extensionVersion: r.extension_version || '',
       // The Captain for Mac this deck hands out ('' = it doesn't know which), and whether Apple checked that copy.
       macAppVersion: r.mac_app_version || '', macAppNotarized: !!r.mac_app_notarized,
+      // The Captain for Windows it hands out (a deck from before it says nothing), and who signed that copy ('' = nobody).
+      winApp: !!r.win_app, winAppVersion: r.win_app_version || '', winAppSigned: r.win_app_signed || '',
     }))
 
 /** A Mac that lends its hands to the person's agents now (Captain for Mac › Settings › Hands). */

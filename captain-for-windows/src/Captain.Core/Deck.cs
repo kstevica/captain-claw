@@ -18,10 +18,18 @@ public record Agent(string name, string slug, string? description, string? statu
 
 public record ScreenAction(string id, string label, string? icon, string? hint, bool? needs_text);
 
-public record MeInfo(DeckUser user, MeInfo.DeckName deck, List<Agent> agents, MeInfo.ScreenInfo? screen)
+public record MeInfo(DeckUser user, MeInfo.DeckName deck, List<Agent> agents, MeInfo.ScreenInfo? screen, MeInfo.AppNote? win_app = null)
 {
     public record DeckName(string name);
     public record ScreenInfo(string folder, List<ScreenAction> actions);
+    /// The Captain for Windows this deck hands out (W6; a deck from before says nothing).
+    public record AppNote(string? version, bool? download, bool? own, string? signed)
+    {
+        public Dictionary<string, object?> AsNote() => new()
+        {
+            ["version"] = version, ["download"] = download == true, ["own"] = own == true, ["signed"] = signed ?? "",
+        };
+    }
 }
 
 public record PairStart(string pair_id, string code, string approve_path, int expires_in, int interval);

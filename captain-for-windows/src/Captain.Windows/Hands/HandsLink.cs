@@ -21,6 +21,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Captain.Core;
 using Captain.Core.Hands;
 
 namespace Captain.Windows.Hands;
@@ -49,6 +50,26 @@ public sealed class HandsLink : IDisposable
     public Action<Session>? Prepare;
     public string Machine = Environment.MachineName;
     public string Version = "0";
+
+    /// What the deck says about the Captain for Windows it hands out (its welcome's "app"), against this copy.
+    public Updates Updates => _updates ??= new Updates(Version);
+    Updates? _updates;
+    /// The deck said something new about it.
+    public event Action? UpdatesChanged;
+
+    /// A deck's note about the app (welcome "app", who-am-I "win_app") as Updates takes it: only its plain values.
+    public static Dictionary<string, object?>? AppNote(JsonNode? note)
+    {
+        if (note is not JsonObject o) return null;
+        var d = new Dictionary<string, object?>();
+        foreach (var (k, v) in o)
+            if (v is JsonValue jv)
+            {
+                if (jv.TryGetValue<string>(out var s)) d[k] = s;
+                else if (jv.TryGetValue<bool>(out var b)) d[k] = b;
+            }
+        return d;
+    }
 
     public string Words { get; private set; } = "Off. No agent can reach this PC.";
     public bool Connected { get; private set; }
@@ -171,6 +192,12 @@ public sealed class HandsLink : IDisposable
         token ??= "";
         baseUrl = baseUrl.TrimEnd('/');
         if (baseUrl == _base && token == _token && (Connected || _waiting)) return;
+        // Another deck, or none: what the last one said about the app is not this one's word.
+        if (baseUrl != _base)
+        {
+            Updates.Forget();
+            UpdatesChanged?.Invoke();
+        }
         _base = baseUrl;
         _token = token;
         _denied = false;
@@ -377,6 +404,16 @@ public sealed class HandsLink : IDisposable
         return true;
     }
 
+    /// The window an agent is working now, for a stream to show (GoLive.cs).
+    public Captain.Core.Stream.GoLiveRules.Target? WorkingPlace()
+    {
+        if (Store.Working is not { } w) return null;
+        foreach (var g in Gates)
+            if (g.Agent == w.Agent && g.WorkingWindow != IntPtr.Zero && g.WorkingPid != 0)
+                return new Captain.Core.Stream.GoLiveRules.Target(g.WorkingPid, g.WorkingWindow, w.App);
+        return null;
+    }
+
     /// The window to picture for the live view: the one an agent is working now, while it works and nobody else
     /// does (not paused by the person's own hand, not stopped, the screen not locked).
     LiveView.Target? LiveTarget()
@@ -407,6 +444,8 @@ public sealed class HandsLink : IDisposable
                 DeckAway = J.B(msg, "away") == true;
                 var who = J.S(msg, "user") ?? "";
                 SetState("Connected to Flight Deck" + (who.Length == 0 ? "." : $" as {who}."), true);
+                Updates.Heard(AppNote(msg["app"]));
+                UpdatesChanged?.Invoke();
                 break;
             case "frame_ok":
                 Live.Heard(msg);

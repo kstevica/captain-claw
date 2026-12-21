@@ -71,6 +71,8 @@ sealed class Brain
         {
             var me = await Deck.MeAsync();
             Me = me;
+            // Asking who it is also says which Captain for Windows the deck hands out.
+            if (me.win_app != null && Updates() is { } u) u.Heard(me.win_app.AsNote());
             MeError = null;
             var saved = Agent?.slug ?? Prefs.AgentSlug;
             Agent = Ask.DefaultAgent(me.agents, saved);
@@ -352,6 +354,17 @@ sealed class Brain
     /// tray app's to say.
     public Func<bool> HandsOn = () => false;
     public Func<LiveFrames.Progress?> LiveNow = () => null;
+
+    /// Going live (GoLive.cs): made by the tray app on its own thread.
+    public GoLive? Live;
+
+    /// What the deck says about the app it hands out (the hands' link keeps it; null while there is none).
+    public Func<Updates?> Updates = () => null;
+
+    /// The app Captain's panel is about, for a stream to show while no agent is working a window: only ever the one
+    /// Captain was opened on, never one the person went to since.
+    public (Captain.Core.Stream.GoLiveRules.Target Target, DateTime At)? StagePlace =>
+        Capture is { Pid: > 0 } c ? (new Captain.Core.Stream.GoLiveRules.Target(c.Pid, SourceWindow, c.AppName), c.CapturedAt.UtcDateTime) : null;
 
     public async Task SendFollowUp()
     {

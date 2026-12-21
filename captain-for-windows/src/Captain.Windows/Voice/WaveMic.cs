@@ -9,7 +9,15 @@ namespace Captain.Windows.Voice;
 
 public sealed class WaveMic : IMic
 {
-    const int Rate = 16_000, Buffers = 4, Bytes = Rate / 10 * 2;
+    const int Buffers = 4;
+    readonly int Rate, Bytes;
+
+    /// The microphone at *rate* (16 kHz for the deck; 48 kHz for a stream).
+    public WaveMic(int rate = 16_000)
+    {
+        Rate = rate;
+        Bytes = rate / 10 * 2;
+    }
 
     Thread? _thread;
     volatile bool _closing;
@@ -18,7 +26,7 @@ public sealed class WaveMic : IMic
     public void Open(Action<MicSound> each)
     {
         Close();
-        var f = new WAVEFORMATEX { wFormatTag = 1, nChannels = 1, nSamplesPerSec = Rate, wBitsPerSample = 16, nBlockAlign = 2, nAvgBytesPerSec = Rate * 2 };
+        var f = new WAVEFORMATEX { wFormatTag = 1, nChannels = 1, nSamplesPerSec = (uint)Rate, wBitsPerSample = 16, nBlockAlign = 2, nAvgBytesPerSec = (uint)Rate * 2 };
         _event = CreateEvent(IntPtr.Zero, false, false, null);
         var r = waveInOpen(out _in, WAVE_MAPPER, ref f, _event, IntPtr.Zero, CALLBACK_EVENT);
         if (r != 0)
@@ -33,7 +41,7 @@ public sealed class WaveMic : IMic
         for (var i = 0; i < Buffers; i++)
         {
             var h = Marshal.AllocHGlobal(HeaderBytes);
-            Marshal.StructureToPtr(new WAVEHDR { lpData = Marshal.AllocHGlobal(Bytes), dwBufferLength = Bytes }, h, false);
+            Marshal.StructureToPtr(new WAVEHDR { lpData = Marshal.AllocHGlobal(Bytes), dwBufferLength = (uint)Bytes }, h, false);
             waveInPrepareHeader(_in, h, HeaderSize);
             waveInAddBuffer(_in, h, HeaderSize);
             heads.Add(h);

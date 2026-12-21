@@ -43,6 +43,25 @@ public sealed class Prefs
     public string SpeakWith { get; set; } = Voice.SpeakWith.Deck;
     public string SpeakVoice { get; set; } = "";
     public bool SpeakInterrupt { get; set; }
+    /// Going live (Stream/): where the stream goes (its key is in Credential Manager), the address the person gave for
+    /// each service ("" is the service's usual one)…
+    public string StreamService { get; set; } = Stream.StreamService.Twitch.Id;
+    public Dictionary<string, string> StreamServers { get; set; } = new();
+    /// …the picture (taken when a stream begins), Captain's window on top of it, and which sounds are in it (the
+    /// microphone has its own button, off when a stream begins).
+    public string StreamSize { get; set; } = "1920x1080";
+    public int StreamFps { get; set; } = 30;
+    public int StreamKbps { get; set; } = 6000;
+    public bool StreamOverlay { get; set; } = true;
+    public string StreamOverlayCorner { get; set; } = Stream.StageCorner.BottomRight;
+    public double StreamOverlayShare { get; set; } = 0.3;
+    public bool StreamAppSound { get; set; } = true;
+    public bool StreamVoice { get; set; } = true;
+    /// The version the person put off with "Later": the menu doesn't bring it up again.
+    public string UpdateLater { get; set; } = "";
+
+    /// Where the chosen service takes a stream in.
+    public string StreamAddress => Stream.GoLiveRules.AddressFor(Stream.StreamService.Of(StreamService), StreamServers);
 
     public static readonly (string Id, string Label)[] TurboPictureWays =
     {
@@ -132,5 +151,13 @@ public sealed class Prefs
         if (Voice.SpeakWith.All.All(m => m.Id != SpeakWith)) SpeakWith = Voice.SpeakWith.Deck;
         VoiceLocale ??= "";
         SpeakVoice ??= "";
+        StreamService = Stream.StreamService.Of(StreamService).Id;
+        StreamServers ??= new();
+        StreamSize = Stream.Stage.SizeOf(StreamSize).Id;
+        if (!Stream.Stage.Rates.Contains(StreamFps)) StreamFps = 30;
+        if (!Stream.Stage.Kbps.Contains(StreamKbps)) StreamKbps = 6000;
+        StreamOverlayCorner = Stream.StageCorner.Fix(StreamOverlayCorner);
+        if (!Stream.Stage.Shares.Contains(StreamOverlayShare)) StreamOverlayShare = 0.3;
+        UpdateLater ??= "";
     }
 }

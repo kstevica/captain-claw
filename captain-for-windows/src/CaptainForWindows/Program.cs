@@ -21,7 +21,11 @@
 //                                     the recorder, on the fixture; --out writes a clean recording of it (RecordCli.cs)
 //   --say "<line>" [--pc] [--deck <address> --token <t>] [--volume <0..1>]
 //                                     says a line aloud, for a person's ears
-//   --about                           version
+//   --stream-test <address> [--key k] [--seconds n] [--size WxH] [--window] [--app] [--trust-local]
+//                                     goes live to a server on this PC with a made-up picture and tone (StreamCli.cs)
+//   --selftest-ship [--signed <exe>]  versions, the update note, the download, sign-in, signatures (ShipCli.cs)
+//   --about                           version, build and who signed this copy, as JSON (any build)
+// A release build refuses every tool but --about and --help (ShipCli.DevOnly).
 // <target>: a program's name (notepad), pid:<n> or hwnd:<n>.
 
 using System.Runtime.InteropServices;
@@ -61,21 +65,32 @@ static class Program
         Console.OutputEncoding = System.Text.Encoding.UTF8;
     }
 
-    static readonly string[] Tools = { "--outline", "--survey", "--hands-trial", "--ocr-trial", "--about", "--read", "--select-text", "--close-tab", "--history-has", "--selftest", "--hands-link", "--selftest-hands", "--selftest-away", "--selftest-voice", "--selftest-record", "--say", "--help" };
+    static readonly string[] Tools = { "--outline", "--survey", "--hands-trial", "--ocr-trial", "--about", "--read", "--select-text", "--close-tab", "--history-has", "--selftest", "--hands-link", "--selftest-hands", "--selftest-away", "--selftest-voice", "--selftest-record", "--say", "--stream-test", "--selftest-ship", "--help" };
 
     [STAThread]
     static int Main(string[] args)
     {
         if (!args.Any(a => Tools.Contains(a))) return TrayApp.Run();
         Console_();
+#if !DEBUG
+        if (ShipCli.DevOnly.FirstOrDefault(args.Contains) is { } devFlag)
+        {
+            Console.Error.WriteLine($"{devFlag} exists only in a development build (dotnet build).");
+            return 2;
+        }
+#endif
         try
         {
+            // What a person or a release script can ask any build: its version and who signed it.
+            if (args.Contains("--about")) return ShipCli.About();
+            if (args.Contains("--selftest-ship")) return ShipCli.Selftest(args);
             if (args.Contains("--hands-link")) return HandsCli.Link(args);
             if (args.Contains("--selftest-hands")) return HandsCli.Selftest(args);
             if (args.Contains("--selftest-away")) return AwayCli.Selftest(args);
             if (args.Contains("--selftest-voice")) return VoiceCli.Selftest(args);
             if (args.Contains("--selftest-record")) return RecordCli.Selftest(args);
             if (args.Contains("--say")) return VoiceCli.Say(args);
+            if (args.Contains("--stream-test")) return StreamCli.Test(args);
             if (args.Contains("--selftest")) return SelfTest.Run(args);
             if (args.Contains("--read")) return Debug.Read(args);
             if (args.Contains("--select-text")) return Debug.SelectText(args);
@@ -85,19 +100,16 @@ static class Program
             if (args.Contains("--survey")) return Survey.Run(args);
             if (args.Contains("--hands-trial")) return HandsTrial.Run(args);
             if (args.Contains("--ocr-trial")) return OcrTrial.Run(args);
-            if (args.Contains("--about"))
-            {
-                Console.WriteLine($"Captain for Windows {Home.Version}");
-                return 0;
-            }
         }
         catch (Exception e)
         {
             Print(new Dictionary<string, object> { ["error"] = e.Message });
             return 1;
         }
-        Console.WriteLine("Captain for Windows. Run it without flags for the tray app. Tools: --read, --select-text, --close-tab, --history-has, --selftest, --hands-link, --selftest-hands, --selftest-away, --selftest-voice, --selftest-record, --say, " +
-                          "--outline, --survey, --hands-trial, --ocr-trial, --about (see Program.cs).");
+        Console.WriteLine(Home.Debug
+            ? "Captain for Windows. Run it without flags for the tray app. Tools: --read, --select-text, --close-tab, --history-has, --selftest, --hands-link, --selftest-hands, --selftest-away, --selftest-voice, --selftest-record, --say, " +
+              "--stream-test, --selftest-ship, --outline, --survey, --hands-trial, --ocr-trial, --about (see Program.cs)."
+            : "Captain for Windows. Run it without flags for the tray app; --about says its version and who signed it.");
         return 2;
     }
 }

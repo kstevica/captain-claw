@@ -7,8 +7,8 @@
 //                  --live <seconds>  live view on, a picture at that pace (0: as fast as they are described);
 //                  --nobody  nobody is at the PC: its questions run out unanswered, unless "click:<answer>" comes;
 //                  --away  away mode starts on.
-//                  Prints a line of JSON per event; reads "on", "off", "let", "away", "back", "click:<answer>" and
-//                  "quit" on stdin.
+//                  Prints a line of JSON per event; reads "on", "off", "let", "away", "back", "later" (the update
+//                  note's Later), "click:<answer>" and "quit" on stdin.
 //   --selftest-hands  every act and rule, run here against the fixture, with a stand-in for the person and a
 //                  clipboard of its own. Prints a line per check and a summary; exits 1 when one fails.
 //                  --only page,speed,live,canvas,pad,files,link  runs only those parts (W3's and W4's), for a quicker look.
@@ -141,7 +141,8 @@ static class HandsCli
                 var record = store.Log.Select(l => l.Words).ToList();
                 var spent = link.Spent;
                 var away = store.Away;
-                var now = $"{link.Words}|{asked.Count}|{string.Join(",", stopped)}|{record.Count}|{link.Live.Words}|{spent}|{away}";
+                var up = link.Updates;
+                var now = $"{link.Words}|{asked.Count}|{string.Join(",", stopped)}|{record.Count}|{link.Live.Words}|{spent}|{away}|{up.Served}|{up.State}|{up.Offer}";
                 if (now != last)
                 {
                     last = now;
@@ -151,6 +152,11 @@ static class HandsCli
                         ["stopped"] = stopped, ["record"] = record, ["live"] = link.Live.Words, ["deck_live"] = link.DeckLive,
                         ["away"] = away, ["deck_away"] = link.DeckAway,
                         ["cost"] = new Dictionary<string, int> { ["walks"] = spent.Walks, ["walk_ms"] = spent.WalkMs, ["reused"] = spent.Reused },
+                        // What the deck said about the app it hands out, as this copy works it out (W6).
+                        ["update"] = new Dictionary<string, object>
+                        {
+                            ["mine"] = up.Mine, ["served"] = up.Served, ["state"] = Updates.StateWord(up.State), ["offer"] = up.Offer, ["line"] = up.Line,
+                        },
                     });
                 }
                 try { await Task.Delay(100, quit.Token); } catch (OperationCanceledException) { }
@@ -166,6 +172,7 @@ static class HandsCli
                 case "let": store.LetAll(); break;
                 case "away": store.SetAway(true); break;
                 case "back": store.SetAway(false); break;
+                case "later": link.Updates.Later = link.Updates.Served; break;
                 case "quit": goto done;
                 case var word when word.StartsWith("click:", StringComparison.Ordinal): nobody.Click(word[6..]); break;
             }
