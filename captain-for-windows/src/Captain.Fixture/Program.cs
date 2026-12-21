@@ -1,8 +1,9 @@
-// Captain.Fixture --kind forms|wpf|closed --state <file> [--x <px> --y <px>]
+// Captain.Fixture --kind forms|wpf|closed|hands --state <file> [--x <px> --y <px>]
 // A window of known controls that writes down what happened to it, after every change, as JSON in <file>.
 // forms: classic Win32 controls (WinForms wraps them) and a real Win32 menu bar, as older Windows apps have.
 // wpf:   the same controls in WPF.
 // closed: an app that doesn't share its text (drawn words, a selection Ctrl+C copies), for the ask's fallbacks.
+// hands: the Mac's hands fixture for Windows: plain controls, and what the rules need (Send, a confirm, a secret).
 // Each shows without taking focus, so starting one never pulls the person's window from them.
 
 using System.IO;
@@ -21,7 +22,12 @@ public sealed class State
 
     public void Set(string key, object value) { _values[key] = value; Write(); }
 
-    public void Bump(string key) => Set(key, (_values.GetValueOrDefault(key) as int? ?? 0) + 1);
+    public void Bump(string key) => Set(key, Int(key) + 1);
+
+    /// Set without writing the file: the next change writes it.
+    public void Quiet(string key, object value) => _values[key] = value;
+
+    public int Int(string key) => _values.GetValueOrDefault(key) as int? ?? 0;
 
     public void Write()
     {
@@ -48,10 +54,15 @@ static class Program
         var x = int.TryParse(Arg(args, "--x"), out var px) ? px : 80;
         var y = int.TryParse(Arg(args, "--y"), out var py) ? py : 80;
         var state = new State(path);
-        if (kind is "wpf" or "closed")
+        if (kind is "wpf" or "closed" or "hands")
         {
             var app = new System.Windows.Application();
-            app.Run(kind == "wpf" ? new WpfFixture(state, x, y) : new ClosedFixture(state, x, y));
+            app.Run(kind switch
+            {
+                "wpf" => new WpfFixture(state, x, y),
+                "hands" => new HandsFixture(state, x, y),
+                _ => new ClosedFixture(state, x, y),
+            });
         }
         else
         {

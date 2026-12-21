@@ -1,7 +1,8 @@
 # Captain for Windows: plan
 
 2026-12-21. W0 is measured: the results are in `captain-windows-w0.md`. W1, the ask, is built and checked:
-`captain-windows-w1.md` (Notepad, Edge and Chrome; Word wasn't on the PC).
+`captain-windows-w1.md` (Notepad, Edge and Chrome; Word wasn't on the PC). W2, hands and the rules, is built:
+`captain-windows-w2.md` (the self-test, the channel check and a real agent's run pass).
 
 **Goal:** a Windows PC does what Captain for Mac does on a Mac, with the same rules:
 
@@ -113,13 +114,14 @@ All small. Each lands with its tests, in the phase named.
   deck keeps it per token beside the version in `browser-versions.json` (the token table has no column for it);
   `/fd/browsers` lists it. The turn source becomes `browser:windows`, with "Captain for Windows" in `KIND_LABELS`.
   Asks still go to `screen-clips`.
-- **D2, the agent knows its machine (W2).** The tool's description and the first answer from a machine say which
+- **D2, the agent knows its machine (W2, done).** The tool's description and the first answer from a machine say which
   OS it runs and its key names. `copied` (`tools/mac.py`) and turbo's instructions (`mac_turbo.py`) hardcode
   `cmd+c` and `cmd+v`; they take the machine's own keys instead. The Windows app also accepts `cmd` as `ctrl`, and
   its answer names the key it actually pressed. That way an agent with Mac habits isn't refused for nothing.
-- **D3, choosing the machine (W2).** An agent may name a machine (`on: "<machine name>"`). `apps` says which
+- **D3, choosing the machine (W2, done).** An agent may name a machine (`on: "<machine name>"`). `apps` says which
   machines there are. Without a name, the one heard from last is used, and a run stays on its first machine (as
-  "a run stays on one Mac" already does).
+  "a run stays on one Mac" already does). Done as: `on` on the deck's act; `machine` in the agent's tool (`tick`
+  already takes `on`); "heard from last" is the computer the person last asked from.
 - **D4, Windows playbooks (W3).** A folder of their own, `captain_claw/instructions/windows_playbooks/`, keyed by
   program file (`exe: WINWORD.EXE`) or app id. `mac_playbooks.for_app` takes the Windows id. Start with about 20
   much-used apps: Explorer, Office, Outlook (new and classic), Teams, Edge/Chrome, Notepad, VS Code, Slack,
@@ -260,6 +262,11 @@ on the PC. Results: `captain-windows-w1.md`.
 
 **Done when** `--selftest-hands` passes on the fixture, and `channel_check.py` and `agent_run.py` pass against the
 Windows binary with the gate's refusals checked.
+
+**Status:** built. `--selftest-hands` passes 116 of 116, and `channel_check.py` 34 of 34. In `agent_run.py` a real
+agent, asked from the PC, did its task on the fixture; asked over the deck's API it was refused (no away mode before
+W5). Requirement 7 was checked only at 150% on one display.
+Results: `captain-windows-w2.md`.
 
 ### W3: pictures, drag and drop, files (Mac H5 and later)
 - `see` and `shot` (with marks), points in pictures, pressing drawn keys.

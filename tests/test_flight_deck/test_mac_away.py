@@ -76,6 +76,7 @@ async def deck(tmp_path: Path, monkeypatch):
         monkeypatch.setattr(mod, "_ACTS", {})
         monkeypatch.setattr(mod, "_RECENT", {})
     monkeypatch.setattr(mh, "_PINNED", {})
+    monkeypatch.setattr(mh, "_HEARD", {})
     speaker_grants._reset_for_tests()
     person_asks.reset_for_tests()
     mac_away.reset_for_tests()

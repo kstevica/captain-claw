@@ -252,6 +252,7 @@ _NEXT = {
     "interrupted": " If it happens again, tell the person you will wait until they have finished with the mouse.",
     "too_big": " Don't try the same file again: say that it is too large to pass, and ask how else they want it.",
     "old_mac": " Don't try files again in this run.",
+    "no_such_machine": " Use one of those names, or leave machine out.",
 }
 
 
@@ -279,6 +280,48 @@ def note_used(kwargs: dict[str, Any]) -> None:
             agent._mac_used_turn = True
         except Exception:
             pass
+
+
+# Said with the first answer of a run from each of the person's computers: what it runs, and its keys.
+MACHINE_NOTES = {
+    "windows": ("(You are working “{name}”, the person's Windows PC (Captain for Windows). Keys are named as on "
+                "Windows: ctrl+c, ctrl+v, ctrl+s, ctrl+z, ctrl+shift+s, alt, alt+f4, enter, esc, delete, f2. cmd is "
+                "taken as ctrl, and the answer names the key it pressed. The Windows key is never pressed.)"),
+    "mac": ("(You are working “{name}”, the person's Mac (Captain for Mac). Keys are named as on a Mac: cmd+c, "
+            "cmd+v, cmd+s, cmd+z, cmd+shift+s, option, ctrl, return, esc.)"),
+}
+OTHER_MACHINES = ("The person has more than one computer connected: {}. machine='<name>' works another one; "
+                  "a run stays on the one it works first.")
+
+
+def machine_os(kwargs: dict[str, Any]) -> str:
+    """The OS of the computer this run works ("mac" / "windows"; "" before any answer from one)."""
+    agent = kwargs.get("_agent")
+    seen = getattr(agent, "_mac_machine", None) if agent is not None else None
+    if not isinstance(seen, tuple):
+        return ""
+    asked = str(kwargs.get("machine") or "").strip().casefold()
+    return seen[1] if not asked or asked in seen[0].casefold() else ""
+
+
+def _machine_once(kwargs: dict[str, Any], name: str, os_name: str) -> tuple[bool, bool]:
+    """Whether this is the first answer in this run from *name*, and whether another computer answered in it
+    before (and notes *name* as the run's computer now)."""
+    agent = kwargs.get("_agent")
+    if agent is None or not name:
+        return False, False
+    try:
+        agent._mac_machine = (name, os_name)
+        seen = getattr(agent, "_mac_machines_seen", None)
+        if not isinstance(seen, set):
+            seen = set()
+            agent._mac_machines_seen = seen
+        if name in seen:
+            return False, len(seen) > 1
+        seen.add(name)
+        return True, len(seen) > 1
+    except Exception:
+        return False, False
 
 
 def _playbook_once(kwargs: dict[str, Any], slug: str) -> bool:
@@ -319,6 +362,10 @@ def turn_over(agent: Any) -> None:
             agent._mac_playbooks_seen = set()        # the next run gets an app's playbook again
         if getattr(agent, "_mac_learned_seen", None):
             agent._mac_learned_seen = set()          # …and what it kept about an app
+        if getattr(agent, "_mac_machines_seen", None):
+            agent._mac_machines_seen = set()         # …and which computer it is, and its keys
+        if getattr(agent, "_mac_machine", None):
+            agent._mac_machine = None
         if getattr(agent, "_mac_idle_steps", None):
             agent._mac_idle_steps = 0
         if not getattr(agent, "_mac_used_turn", False):
@@ -603,9 +650,14 @@ def _lines(result: dict[str, Any]) -> str:
 _COPIED_SPAN = 4          # at most: the marker, cmd+c, the read, and the key an app's playbook asks for after
 
 
-def _copied_steps(step: dict[str, Any], app: str) -> list[dict[str, Any]]:
+def copy_keys(os_name: str) -> str:
+    """The keys that copy on that computer (cmd+c when it isn't known yet: Captain for Windows takes cmd as ctrl)."""
+    return "ctrl+c" if os_name == "windows" else "cmd+c"
+
+
+def _copied_steps(step: dict[str, Any], app: str, os_name: str = "") -> list[dict[str, Any]]:
     where = {k: step[k] for k in ("app", "window") if step.get(k) not in (None, "")}
-    steps = [{"action": "clipboard", "text": mac_ledger.NOT_COPIED}, {"action": "keys", "keys": "cmd+c", **where},
+    steps = [{"action": "clipboard", "text": mac_ledger.NOT_COPIED}, {"action": "keys", "keys": copy_keys(os_name), **where},
              {"action": "clipboard"}]
     book = mac_playbooks.for_app(name=str(step.get("app") or app or ""))
     if book is not None and book.after_copied:
@@ -613,14 +665,14 @@ def _copied_steps(step: dict[str, Any], app: str) -> list[dict[str, Any]]:
     return steps
 
 
-def unfold(action: str, args: dict[str, Any], app: str = "") -> tuple[str, dict[str, Any], list[int] | None]:
+def unfold(action: str, args: dict[str, Any], app: str = "", os_name: str = "") -> tuple[str, dict[str, Any], list[int] | None]:
     """*action* as the Mac is asked it: ``copied`` (alone or among a batch's steps) becomes the steps it is
     made of. With them, how many sent steps each asked step became (``None``: nothing was unfolded).
-    *app*: the app being worked, when the call doesn't name it."""
+    *app*: the app being worked, when the call doesn't name it. *os_name*: the computer's, for its keys."""
     app = str(args.get("app") or app or "")
     if action == COPIED:
         where = {k: args[k] for k in ("app", "window") if args.get(k) not in (None, "")}
-        steps = _copied_steps({}, app)
+        steps = _copied_steps({}, app, os_name)
         return "batch", {**where, "steps": steps}, [len(steps)]
     steps = args.get("steps") if action == "batch" else None
     if not isinstance(steps, list) or not any(isinstance(s, dict) and s.get("action") == COPIED for s in steps):
@@ -628,7 +680,7 @@ def unfold(action: str, args: dict[str, Any], app: str = "") -> tuple[str, dict[
     sent: list[dict[str, Any]] = []
     spans: list[int] = []
     for step in steps:
-        made = _copied_steps(step, app) if isinstance(step, dict) and step.get("action") == COPIED else [step]
+        made = _copied_steps(step, app, os_name) if isinstance(step, dict) and step.get("action") == COPIED else [step]
         sent += made
         spans.append(len(made))
     return "batch", {**args, "steps": sent}, spans
@@ -972,9 +1024,12 @@ class MacHands:
             args["steps"] = steps
         if action in ("set_text", "batch"):
             args = firm_cells(action, args)
-        sent_action, sent_args, spans = unfold(action, args)
+        sent_action, sent_args, spans = unfold(action, args, os_name=machine_os(self.kwargs))
         body: dict[str, Any] = {"action": sent_action, "args": sent_args, "wait": ACT_WAIT_S, "browser_tool": self._has_browser(),
                                 "origin": _origin(self.kwargs.get("_agent"))}
+        machine = " ".join(str(self.kwargs.get("machine") or "").split())[:80]
+        if machine:
+            body["on"] = machine
         # A plain shot of the whole window: what a live view last saw may stand in for it. Never for a part
         # of the window, one thing in it, a question to answer from the picture, or the picture after a batch.
         if action == "shot" and not self.kwargs.get("_after_steps") and not any(
@@ -1003,7 +1058,7 @@ class MacHands:
         mac_ledger.note(self.kwargs.get("_agent"), action, {**args, **({"file": self.kwargs.get("file")} if action == "put_file" else {})}, data)
         if data.get("handed"):
             return self._handed(data)
-        result = self._with_playbook(await self._shape(action, data), data)
+        result = self._with_machine(self._with_playbook(await self._shape(action, data), data), data)
         result = self._nudged(await self._with_learned(result, in_app), extra, in_app)
         if live and result.success:
             result = self._live_hint(result)
@@ -1093,6 +1148,29 @@ class MacHands:
                 "(playbook with no app lists the apps that have one.)"))
         _playbook_once(self.kwargs, book.slug)
         return ToolResult(success=True, content=book.note())
+
+    def _with_machine(self, result: ToolResult, data: dict[str, Any]) -> ToolResult:
+        """The first answer of a run from a PC (or from a Mac after another computer) says which it is and how
+        its keys are named — the description speaks of a Mac; an answer to apps, which computers there are when
+        there is more than one."""
+        name, os_name = str(data.get("mac") or ""), str(data.get("os") or "mac")
+        notes: list[str] = []
+        first, others = _machine_once(self.kwargs, name, os_name)
+        if first and (os_name == "windows" or others):
+            notes.append(MACHINE_NOTES.get(os_name, MACHINE_NOTES["mac"]).format(name=name))
+        listed = [m for m in (data.get("machines") or []) if isinstance(m, dict) and m.get("name")]
+        if len(listed) > 1:
+            notes.append(OTHER_MACHINES.format(", ".join(
+                f"“{m['name']}” ({'Windows PC' if m.get('os') == 'windows' else 'Mac'}"
+                + (", working now" if m.get("this") else "") + (", locked" if m.get("locked") else "") + ")"
+                for m in listed)))
+        if not notes:
+            return result
+        if result.success:
+            result.content = "\n\n".join([result.content or "", *notes]).strip()
+        else:
+            result.error = "\n\n".join([result.error or "", *notes]).strip()
+        return result
 
     def _with_playbook(self, result: ToolResult, data: dict[str, Any]) -> ToolResult:
         """The first answer of a run that comes from an app with a playbook carries it."""
@@ -1318,19 +1396,25 @@ class MacHands:
                 "No Mac is connected. The person gets Captain for Mac in Flight Deck → Connections → Browser, "
                 "connects it to this deck, and switches on Settings → Hands → “Agents can use this Mac”."))
         mac = macs[0]
-        parts = [f"The person's Mac “{mac.get('mac') or 'Mac'}” lends its hands"
-                 + (f" (Captain for Mac {mac['version']})." if mac.get("version") else ".")]
+        pc = mac.get("os") == "windows"
+        word, app = ("PC", "Captain for Windows") if pc else ("Mac", "Captain for Mac")
+        parts = [f"The person's {word} “{mac.get('mac') or word}” lends its hands"
+                 + (f" ({app} {mac['version']})." if mac.get("version") else ".")]
+        if len(macs) > 1:
+            parts.append("Other computers of theirs lend theirs too: " + ", ".join(
+                f"“{m.get('mac')}” ({'Windows PC' if m.get('os') == 'windows' else 'Mac'})" for m in macs[1:])
+                + ". machine='<name>' works one of them; a run stays on the one it works first.")
         if mac.get("locked"):
             parts.append("Its screen is locked: nothing there is read or worked until the person unlocks it. "
                          "Don't ask it for anything until they say it is unlocked.")
         if mac.get("away"):
-            parts.append("Away mode is on there: the person may not be at the Mac. A question the Mac has for them "
+            parts.append(f"Away mode is on there: the person may not be at the {word}. A question the {word} has for them "
                          "also goes to their phone, and their answer can take a few minutes.")
         if data.get("stopped"):
-            parts.append("The person stopped you there. Only they can let you again, at the Mac.")
+            parts.append(f"The person stopped you there. Only they can let you again, at the {word}.")
         elif not mac.get("locked"):
             parts.append("Start with action='look' (app) — there is no need to ask for status first. The person "
-                         "is asked at the Mac the first time you want an app.")
+                         f"is asked at the {word} the first time you want an app.")
         return ToolResult(success=True, content=" ".join(parts))
 
     async def _answer(self, path: Path, ask: str) -> str:
@@ -1359,6 +1443,8 @@ class MacHands:
                 if at >= 0:
                     error += "\nWhat they changed:" + content[at + len("\nChanged:"):]
             tail = _NEXT.get(code, "")
+            if data.get("os") == "windows":
+                tail = tail.replace("the Mac", "the PC")
             if tail and "\nWhat they changed:" in error:
                 tail = "\n" + tail.lstrip()      # its own line, not the end of a changed one
             return ToolResult(success=False, error=error + tail)
@@ -1471,8 +1557,8 @@ class MacHands:
 class MacTool(Tool):
     name = "mac"
     description = (
-        "Work the PERSON'S OWN MAC through Captain for Mac: look at an app's window and press buttons, fill "
-        "fields, pick menu commands, type, start apps, open files — in any Mac app, also one not open "
+        "Work the PERSON'S OWN MAC or PC (Captain for Mac / Windows): look at an app's window and press buttons, "
+        "fill fields, pick menu commands, type, start apps, open files — in any app there, also one not open "
         "yet (a game too). Use it when the user wants something done "
         "on their Mac or in an app there. For a web page, prefer `browser` (target='chrome').\n"
         "The person watches: a frame marks the window you work. They are asked at the Mac the first time you "
@@ -1486,7 +1572,7 @@ class MacTool(Tool):
         "only what is different (full=true: all of it).\n"
         "Acts: press (how= open|menu|confirm|cancel|pick|increment|decrement for another of the control's "
         "actions) · tick (on=true/false) · set_text (text; mode=replace|append|insert) · type (text, at "
-        "the focus or into ref/find) · keys ('cmd+s', or 'down down return') · menu (path='File > Export as "
+        "the focus or into ref/find) · keys ('cmd+s'; ctrl on a PC; or 'down down return') · menu (path='File > Export as "
         "PDF…') · select (a row, tab or radio button; option='…' picks from a pop-up) · scroll (ref/find "
         "brings it into view; or dir=up|down|left|right|top|bottom with pages; with at=[x, y]: the wheel, turned "
         "there, notches) · zoom (dir=in|out, at=[x, y], notches, how) · show (the app's "
@@ -1504,7 +1590,7 @@ class MacTool(Tool):
         "ref = one control). Last resort: press at=[x, y], a point in the last shot.\n"
         "Your pictures are yours: the person sees none. Asked for a screenshot, or to see the Mac: shot send=true, "
         "and it goes to them with your reply.\n"
-        "A window worked from its picture (a game, a canvas): what is read in it is listed with [t…] refs and places. "
+        "A window worked from its picture (a game, a canvas): what is read in it is listed with [t…] refs. "
         "Press by ref; with a point add expect='what is written there', so a point a little off isn't its neighbour. "
         "Each act there answers with what it changed in the picture, or that nothing did: read that, take no shot after "
         "each step, never repeat a step that changed nothing.\n"
@@ -1514,7 +1600,7 @@ class MacTool(Tool):
         "batch (steps=[{action, …}, …], up to 10) runs steps on the Mac in ONE call, stops at the first "
         "that fails and answers with what they changed: use it for a form or any steps you can foresee. "
         "A step the next one depends on carries then='text that must be there after it' (or {window|text|"
-        "ref, gone, timeout}). status: only when told no Mac.\n"
+        "ref, gone, timeout}). status: only if told no Mac.\n"
         "Many apps have a playbook (how that app is worked). It comes with your first answer from the "
         "app; playbook (app) gives it before you start, and with no app lists them.\n"
         "quick (goal='what to get done, in words'; app): a fast helper does a PLAIN RUN OF STEPS in the windows itself "
@@ -1547,6 +1633,10 @@ class MacTool(Tool):
             "app": {"type": "string",
                     "description": "The app, by name as `apps` shows it (\"Notes\"). Left out: the app you last "
                                    "worked, else the one in front."},
+            "machine": {"type": "string",
+                        "description": "Which of the person's computers, by its name as apps or status says it, when "
+                                       "more than one is connected. Left out: the one your run is on, else the one "
+                                       "they last asked you from."},
             "window": {"type": "string",
                        "description": "Which of the app's windows: its title (or part of it) or its number "
                                       "(\"2\"). Left out: its main window. wait: the title to wait for."},
@@ -1574,7 +1664,7 @@ class MacTool(Tool):
                                    "alt+wheel, shift+wheel. Which one an app listens to shows in what changed."},
             "on": {"type": "boolean", "description": "tick: true to tick (default), false to untick."},
             "keys": {"type": "string",
-                     "description": "keys: one shortcut (\"cmd+shift+s\") or keys in order, space-separated "
+                     "description": "keys: one shortcut (\"cmd+shift+s\" on a Mac, \"ctrl+shift+s\" on a PC) or keys in order, space-separated "
                                     "(\"down down return\"; tab, esc, pagedown, a letter). Each is a short tap; "
                                     "with hold they go down together and stay down."},
             "hold": {"type": "number",

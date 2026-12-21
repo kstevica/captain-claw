@@ -1,0 +1,380 @@
+"""The channel between Flight Deck and Captain for Windows, end to end (W2).
+
+Starts the deck's own routes for the hands (``mac_hands.py``) on a spare port, with a database, data folder and
+home of their own. Then starts the app against it (``--hands-link``: the real channel and the real gate, working
+the app's own fixture window, with a stand-in answering the questions), and asks things of the PC the way an
+agent does, through ``/fd/mac-hands/agent/act``.
+
+Each answer is checked against the fixture's own account of what happened to it. Nothing of the person's is read
+or changed: the app keeps nothing in this mode, only the fixture window is worked, and an app the person never
+answered for is refused before anything of it is read.
+
+Pictures, files, the live view and handing web pages to Captain for Chrome come in later phases: the deck refuses
+those for a PC before anything is sent, and this check checks that it does.
+
+    dotnet build captain-for-windows/CaptainForWindows.sln
+    set PYTHONUTF8=1
+    .venv\\Scripts\\python.exe captain-for-windows\\checks\\channel_check.py [path to CaptainForWindows.exe]
+
+Exit code 0 when every check passes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import time
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+EXE_DEFAULT = ROOT / "captain-for-windows/src/CaptainForWindows/bin/Debug/net10.0-windows10.0.22621.0/CaptainForWindows.exe"
+
+# Nothing of the person's deck: its data, its keys and Captain's home are this check's own.
+TMP = Path(tempfile.mkdtemp(prefix="captain-w2-channel-"))
+for var in ("HOME", "USERPROFILE"):
+    os.environ[var] = str(TMP / "home")
+(TMP / "home").mkdir()
+os.environ["FD_DATA_DIR"] = str(TMP / "fd-data")
+sys.path.insert(0, str(ROOT))
+
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
+from fastapi import FastAPI, HTTPException  # noqa: E402
+
+from captain_claw.flight_deck import agent_identity, agent_names, speaker_grants  # noqa: E402
+from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
+from captain_claw.flight_deck import browser_clip as bc  # noqa: E402
+from captain_claw.flight_deck import browser_hands as bh  # noqa: E402
+from captain_claw.flight_deck import mac_hands as mh  # noqa: E402
+from captain_claw.flight_deck.agent_identity import AgentCaller  # noqa: E402
+from captain_claw.flight_deck.auth import create_access_token, hash_token, new_pat, set_auth_db  # noqa: E402
+from captain_claw.flight_deck.db import FlightDeckDB  # noqa: E402
+from captain_claw.tools import mac as mac_tool  # noqa: E402
+
+CHECKS: list[dict] = []
+
+
+def check(name: str, ok: bool, note: str = "", ms: int | None = None) -> bool:
+    row = {"check": name, "ok": bool(ok)}
+    if note:
+        row["note"] = note
+    if ms is not None:
+        row["ms"] = ms
+    CHECKS.append(row)
+    print(json.dumps(row, ensure_ascii=False), flush=True)
+    return bool(ok)
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class App:
+    """Captain for Windows in its --hands-link mode, with its lines of JSON read as they come."""
+
+    def __init__(self, binary: str, deck: str, token: str, answers: str):
+        self.binary, self.deck, self.token, self.answers = binary, deck, token, answers
+        self.proc: asyncio.subprocess.Process | None = None
+        self.events: list[dict] = []
+        self.reader: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        env = {**os.environ, "CAPTAIN_FOR_WINDOWS_TOKEN": self.token, "CAPTAIN_FOR_WINDOWS_NO_BROWSER": "1",
+               "CAPTAIN_FOR_WINDOWS_HOME": str(TMP / "app-home")}
+        self.proc = await asyncio.create_subprocess_exec(
+            self.binary, "--hands-link", "-deckURL", self.deck, "--answers", self.answers,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
+        self.reader = asyncio.create_task(self._read())
+
+    async def _read(self) -> None:
+        assert self.proc and self.proc.stdout
+        while True:
+            raw = await self.proc.stdout.readline()
+            if not raw:
+                return
+            try:
+                self.events.append(json.loads(raw))
+            except ValueError:
+                pass
+
+    def last(self, event: str = "state") -> dict:
+        return next((e for e in reversed(self.events) if e.get("event") == event), {})
+
+    async def say(self, word: str) -> None:
+        assert self.proc and self.proc.stdin
+        self.proc.stdin.write((word + "\n").encode())
+        await self.proc.stdin.drain()
+
+    async def stop(self) -> None:
+        if self.proc and self.proc.returncode is None:
+            try:
+                await self.say("quit")
+                await asyncio.wait_for(self.proc.wait(), 8)
+            except Exception:
+                self.proc.kill()
+        if self.reader:
+            self.reader.cancel()
+
+
+async def until(what, seconds: float = 12.0) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if what():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def main(binary: str) -> int:
+    db = FlightDeckDB(TMP / "fd.db")
+    await db.init()
+    prev = fd_auth._db
+    set_auth_db(db)
+    os.environ["FD_AUTH_ENABLED"] = "true"
+    await db._db.execute(
+        "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at)"
+        " VALUES ('person', 'person@example.test', 'x', 'The Person', 'user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')")
+    await db._db.commit()
+
+    # Which agent is calling: X-Agent-Auth "<owner>:<slug>" (on a real deck its own records say).
+    def caller(request, *, what):
+        if agent_identity.is_browser_request(request):
+            raise HTTPException(403, "not for browsers")
+        owner, _, slug = request.headers.get("X-Agent-Auth", "").partition(":")
+        if not slug:
+            raise HTTPException(403, "Unknown agent")
+        return AgentCaller(slug=slug, owner=owner)
+
+    agent_identity.require_agent_caller = caller
+
+    async def name(slug, viewer_id=""):
+        return {"scout": "Scout", "ledger": "Ledger"}.get(slug, slug)
+
+    agent_names.display_name = name
+
+    app = FastAPI()
+    app.add_middleware(speaker_grants.GrantGuardMiddleware)
+    for router in (bc.router, bc.owner_router, bh.router, mh.router, mh.agent_router, mh.owner_router):
+        app.include_router(router)
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+    serving = asyncio.create_task(server.serve())
+    await until(lambda: server.started, 5)
+    base = f"http://127.0.0.1:{port}"
+    client = httpx.AsyncClient(base_url=base, timeout=70)
+    agent = {"X-Agent-Auth": "person:scout"}
+    person = {"Authorization": f"Bearer {create_access_token('person')}"}
+    token = new_pat()
+    await db.create_pat("person", hash_token(token), "Desktop · Check PC")
+
+    async def act(action: str, args: dict | None = None, *, slug: str = "scout", wait: float = 20, **more) -> dict:
+        t0 = time.monotonic()
+        r = await client.post("/fd/mac-hands/agent/act", headers={"X-Agent-Auth": f"person:{slug}"},
+                              json={"action": action, "args": args or {}, "wait": wait, **more})
+        out = r.json() if r.status_code == 200 else {"ok": False, "code": f"http_{r.status_code}", "error": r.text}
+        out["_ms"] = int((time.monotonic() - t0) * 1000)
+        return out
+
+    # The stand-in's answers, in the order the questions come: Explorer (no answer), Send (no), Send (yes).
+    pc = App(binary, base, token, "none,no,yes")
+    try:
+        await pc.start()
+        if not await until(lambda: pc.last("started") or pc.last("error"), 25) or pc.last("error"):
+            check("the app started against the deck", False, (pc.last("error") or {}).get("say", "it printed nothing"))
+            return report()
+        started = pc.last("started")
+        fx, state_path = started["fixture"], Path(started["state"])
+
+        def state() -> dict:
+            for _ in range(5):
+                try:
+                    return json.loads(state_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    time.sleep(0.02)
+            return {}
+
+        connected = await until(lambda: bool(mh.connections("person")), 20)
+        check("the PC connects with its own token and lends its hands", connected, pc.last().get("link", ""))
+        if not connected:
+            return report()
+        conn = mh.connections("person")[0]
+        check("the deck knows it is a Windows PC, and its name", getattr(conn, "os", "") == "windows" and bool(getattr(conn, "mac", "")),
+              f"os={getattr(conn, 'os', None)!r}")
+        status = (await client.get("/fd/mac-hands/agent/status", headers=agent)).json()
+        check("the agent's status says a computer is there", status.get("connected") and len(status.get("macs", [])) == 1, json.dumps(status)[:300])
+        check("the app says who it is connected as", await until(lambda: "The Person" in pc.last().get("link", ""), 5),
+              pc.last().get("link", ""))
+        await until(lambda: bool(state()), 10)
+
+        locked = bool(status.get("macs", [{}])[0].get("locked"))
+        n = int(state().get("button") or 0)
+        if locked:
+            refused = await act("press", {"app": fx, "find": "Press me"})
+            check("the screen is locked: the PC says so, and nothing on it is read or worked",
+                  refused.get("code") == "locked" and int(state().get("button") or 0) == n, refused.get("error", ""), refused["_ms"])
+            check("the checks that work a window were skipped: the screen is locked", True, "skipped")
+        else:
+            # Looking and acting, through the deck.
+            looked = await act("look", {"app": fx})
+            check("look: the window comes back as an outline", looked.get("ok") and "Press me" in looked.get("content", ""),
+                  looked.get("error", "") or looked.get("content", "")[:600], looked["_ms"])
+            check("…and the deck's answer says it came from a Windows PC", looked.get("os") == "windows" and bool(looked.get("mac")),
+                  json.dumps({k: looked.get(k) for k in ("os", "mac")}))
+            # The agent's own tool: its first answer from the PC says which machine it is, and its keys (D2).
+            mac_tool._fd = lambda: (base, dict(agent))
+            run = {"_agent": types.SimpleNamespace(_turn_source=("web", "Flight Deck")),
+                   "_runtime_base_path": str(TMP / "agent"), "_session_id": "check"}
+            told = await mac_tool.MacTool().execute(action="look", app=fx, full=True, **run)
+            again = await mac_tool.MacTool().execute(action="look", app=fx, full=True, **run)
+            check("…and the tool's first answer from the PC says it is a Windows PC, with ctrl for cmd, once a run",
+                  told.success and "Windows PC" in told.content and "ctrl+c" in told.content
+                  and again.success and "Windows PC" not in again.content, (told.content or told.error or "")[-400:])
+            # D3: a computer named by the agent; a name that fits none is refused with the names there are.
+            named = await act("look", {"app": fx}, on=str(looked.get("mac") or "")[:80])
+            wrong = await act("look", {"app": fx}, on="Kitchen")
+            check("an agent may name the PC; a name that fits no computer is refused with the PC's name",
+                  named.get("ok") and wrong.get("code") == "no_such_machine" and str(looked.get("mac")) in wrong.get("error", ""),
+                  wrong.get("error", "")[:200])
+            n = int(state().get("button") or 0)
+            pressed = await act("press", {"app": fx, "find": "Press me"})
+            check("press: the fixture's own count goes up", pressed.get("ok") and int(state().get("button") or 0) == n + 1,
+                  pressed.get("error", ""), pressed["_ms"])
+            found = await act("find", {"app": fx, "text": "Send"})
+            check("find: answers with what it found", found.get("ok") and "Send" in found.get("content", ""), found.get("error", ""),
+                  found["_ms"])
+            typed_text = "quarterly numbers 4711"
+            typed = await act("set_text", {"app": fx, "find": "Name", "kind": "text field", "text": typed_text})
+            check("text reaches the field", typed.get("ok") and state().get("field") == typed_text, typed.get("error", ""), typed["_ms"])
+            batch = await act("batch", {"app": fx, "steps": [{"action": "press", "find": "Press me"},
+                                                               {"action": "press", "find": "Press me"}]})
+            check("a batch of two presses is one round", batch.get("ok") and int(state().get("button") or 0) == n + 3,
+                  batch.get("error", ""), batch["_ms"])
+            # What isn't on Windows yet is refused in words, and nothing is sent for it.
+            shot = await act("shot", {"app": fx})
+            check("a picture: not on Captain for Windows yet, said in words", shot.get("ok") is False and "Windows" in shot.get("error", ""),
+                  shot.get("error", "")[:200])
+
+            # The person's rules hold through the channel.
+            asked = len(pc.last().get("asked", []))
+            never = await act("open", {"app": "Settings"})
+            check("an app on the never list is refused, not started, and nobody is asked", never.get("code") == "never"
+                  and len(pc.last().get("asked", [])) == asked, never.get("error", "") or never.get("content", "")[:200])
+            unanswered = await act("look", {"app": "explorer"})
+            await until(lambda: len(pc.last().get("asked", [])) == asked + 1, 3)
+            check("an app the person hasn't answered for: asked at the PC, and with no answer nothing is read",
+                  unanswered.get("code") == "no_answer" and len(pc.last().get("asked", [])) == asked + 1
+                  and "Scout" in pc.last()["asked"][-1], unanswered.get("error") or unanswered.get("content", "")[:80])
+            sent = int(state().get("sent") or 0)
+            no = await act("press", {"app": fx, "find": "Send", "kind": "button"})
+            check("“Send” needs a yes: the person says no, nothing is sent", no.get("code") == "refused"
+                  and int(state().get("sent") or 0) == sent, no.get("error", ""))
+            alone = await act("batch", {"app": fx, "steps": [{"action": "press", "find": "Press me"},
+                                                               {"action": "press", "find": "Send", "kind": "button"}]})
+            check("the same inside a batch: refused, nobody asked", not alone.get("ok") and int(state().get("sent") or 0) == sent
+                  and len(pc.last().get("asked", [])) == asked + 2, alone.get("error", "")[:160])
+            yes = await act("press", {"app": fx, "find": "Send", "kind": "button"})
+            check("with a yes it is sent, once", yes.get("ok") and int(state().get("sent") or 0) == sent + 1, yes.get("error", ""))
+            nothing = await act("allow", {"app": "explorer"})
+            check("nothing the deck sends can allow an app", nothing.get("code") == "bad_request", json.dumps(nothing)[:200])
+            # What the person's pages get.
+            seen = (await client.get("/fd/mac-hands/activity", headers=person)).json()
+            text = json.dumps(seen, ensure_ascii=False)
+            check("the person's pages see what was done, in plain words",
+                  seen.get("state") == "connected" and any(r.get("says", "").startswith("Pressed") for r in seen.get("recent", []))
+                  and any(r.get("code") == "refused" for r in seen.get("recent", [])), text[:400])
+            check("what was typed is nowhere in it, nor in the PC's own record",
+                  typed_text not in text and typed_text not in json.dumps(pc.last().get("record", []), ensure_ascii=False))
+
+        # Refused by the deck before anything reaches the PC: files, and a task that didn't start at the PC.
+        r = await client.post("/fd/mac-hands/agent/act", headers=agent,
+                              json={"action": "put_file", "args": {}, "wait": 10, "file": {"name": "a.txt", "data": "aGVsbG8="}})
+        put = r.json() if r.status_code == 200 else {"ok": False, "error": r.text[:200]}
+        check("files: refused by the deck in the PC's words", put.get("ok") is False and "Windows" in put.get("error", "")
+              and "Mac" not in put.get("error", ""), put.get("error", "")[:200])
+        away = await act("look", {"app": fx}, origin="telegram")
+        check("a task that didn't start at the PC: refused in the PC's words", away.get("ok") is False and "Windows" in away.get("error", "")
+              and "Mac" not in away.get("error", ""), away.get("error", "")[:200])
+
+        # Someone else's turn.
+        ref = "process:scout:0123456789abcdef"
+        speaker_grants.mint(agent_ref=ref, owner="person", speaker="member", lane="l", turn="t", conn_id="c")
+        n = int(state().get("button") or 0)
+        other = await act("press", {"app": fx, "find": "Press me"})
+        check("while the agent answers someone else it doesn't reach the PC", other.get("code") == "others_turn"
+              and int(state().get("button") or 0) == n)
+        speaker_grants.end_turn(ref, "member", "l", "t")
+        # Stop, from the deck; only the PC lets it again.
+        stop = (await client.post("/fd/mac-hands/stop", headers=person, json={"agent": "scout"})).json()
+        stopped_there = await until(lambda: "scout" in pc.last().get("stopped", []), 5)
+        check("Stop from the deck reaches the PC", stop.get("macs") == 1 and stopped_there, json.dumps(stop))
+        held = await act("press", {"app": fx, "find": "Press me"})
+        check("stopped: nothing is done", held.get("code") == "stopped" and int(state().get("button") or 0) == n, held.get("error", ""))
+        other_agent = await act("press", {"app": fx, "find": "Press me"}, slug="ledger")
+        if locked:
+            check("the person's other agent isn't stopped (it gets the PC's own answer)", other_agent.get("code") == "locked",
+                  other_agent.get("error", ""))
+        else:
+            check("the person's other agent still works", other_agent.get("ok") and int(state().get("button") or 0) == n + 1,
+                  other_agent.get("error", ""))
+        await pc.say("let")
+        await until(lambda: not mh.connections("person")[0].stopped, 5)
+        again = await act("press", {"app": fx, "find": "Press me"})
+        if locked:
+            check("let again at the PC: it is no longer stopped", again.get("code") == "locked", again.get("error", ""))
+        else:
+            check("let again at the PC: it works", again.get("ok") and int(state().get("button") or 0) == n + 2, again.get("error", ""))
+        over = (await client.post("/fd/mac-hands/agent/turn-over", headers=agent)).json()
+        check("the run being over reaches the PC", over == {"ok": True, "macs": 1}, json.dumps(over))
+        # The connection.
+        conn = mh.connections("person")[0]
+        await conn.ws.close(code=1012)
+        t0 = time.monotonic()
+        back = await until(lambda: any(c is not conn for c in mh.connections("person")), 20)
+        check("a dropped connection comes back by itself", back, f"after {time.monotonic() - t0:.1f} s")
+        if back:
+            again = await act("press", {"app": fx, "find": "Press me"})
+            check("and requests reach it again", again.get("ok") or (locked and again.get("code") == "locked"), again.get("error", ""))
+        await pc.say("off")
+        gone = await until(lambda: not mh.connections("person"), 8)
+        off = await act("look", {"app": fx})
+        check("the switch off at the PC: the PC is gone from the deck", gone and off.get("code") == "no_mac", off.get("error", "")[:120])
+        await pc.say("on")
+        back_on = await until(lambda: bool(mh.connections("person")), 15)
+        after = await act("look", {"app": fx})
+        check("the switch on again: it is back", back_on and (after.get("ok") or (locked and after.get("code") == "locked")),
+              after.get("error", ""))
+        listed = (await client.get("/fd/browsers", headers=person)).json()["browsers"]
+        await client.delete(f"/fd/browsers/{next(r['id'] for r in listed if r.get('kind') == 'desktop')}", headers=person)
+        cut = await until(lambda: not mh.connections("person"), 8)
+        await asyncio.sleep(5)
+        check("the PC removed on the deck: cut off, and it doesn't come back", cut and not mh.connections("person")
+              and (await act("look", {"app": fx})).get("code") == "no_mac", pc.last().get("link", ""))
+        return report()
+    finally:
+        await pc.stop()
+        await client.aclose()
+        server.should_exit = True
+        await serving
+        await db.close()
+        set_auth_db(prev)
+        shutil.rmtree(TMP, ignore_errors=True)
+
+
+def report() -> int:
+    failed = [c["check"] for c in CHECKS if not c["ok"]]
+    print(json.dumps({"ok": not failed, "passed": len(CHECKS) - len(failed), "failed": failed}, ensure_ascii=False, indent=2))
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else str(EXE_DEFAULT))))

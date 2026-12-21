@@ -2,7 +2,9 @@
 // ring, the panel and Settings. One per person signed in: starting it again opens Settings in the one running.
 
 using System.Windows;
+using Captain.Core.Hands;
 using Captain.Windows;
+using Captain.Windows.Hands;
 using Forms = System.Windows.Forms;
 
 namespace CaptainForWindows;
@@ -17,6 +19,12 @@ sealed class TrayApp
     Ring? _ring;
     Panel? _panel;
     SettingsWindow? _settings;
+    // The hands: agents working in this PC's apps, when the person lends it (Settings › Hands).
+    readonly HandsStore _hands = new(Path.Combine(Home.Folder, "hands.json"));
+    HandsLink? _link;
+    Frames? _frames;
+    (string Base, string? Token) _linkedTo = ("", null);
+    Forms.ToolStripMenuItem? _lend, _stop, _goOn, _letAll;
 
     TrayApp(Application app) => _app = app;
 
@@ -49,11 +57,16 @@ sealed class TrayApp
         _hint = new Forms.ToolStripMenuItem { Enabled = false };
         menu.Items.Add(_hint);
         menu.Items.Add(new Forms.ToolStripSeparator());
+        _lend = new Forms.ToolStripMenuItem("Agents can use this PC", null, (_, _) => _hands.On = !_hands.On);
+        _stop = new Forms.ToolStripMenuItem("Stop agents", null, (_, _) => _hands.StopAll());
+        _goOn = new Forms.ToolStripMenuItem("Go on", null, (_, _) => _link?.GoOnAll());
+        _letAll = new Forms.ToolStripMenuItem("Let stopped agents work again", null, (_, _) => _hands.LetAll());
+        menu.Items.AddRange(new Forms.ToolStripItem[] { _lend, _stop, _goOn, _letAll, new Forms.ToolStripSeparator() });
         menu.Items.Add("Open Flight Deck", null, (_, _) => Brain.OpenUrl(_b.Deck.Base));
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings(""));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Quit Captain", null, (_, _) => Quit());
-        menu.Opening += (_, _) => Hint();
+        menu.Opening += (_, _) => { Hint(); HandsItems(); };
         _icon.ContextMenuStrip = menu;
         _icon.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) _b.Trigger(false); };
         Hint();
@@ -70,8 +83,49 @@ sealed class TrayApp
         }) { IsBackground = true };
         waiter.Start();
 
+        StartHands();
         if (_b.Connected) _ = _b.RefreshMe();
         else OpenSettings("deck");
+    }
+
+    void StartHands()
+    {
+        var d = _app.Dispatcher;
+        _frames = new Frames(d);
+        var pointer = new AgentPointer(d);
+        _link = new HandsLink(_hands, () => new AskWindow(d)) { Machine = Home.Machine, Version = Home.Version };
+        _link.Prepare = s =>
+        {
+            _frames.Watch(s.Gate);
+            s.Travel = pointer.Travel;
+            s.PointerDone = pointer.Done;
+        };
+        // The person's own input is watched only while agents can use this PC.
+        InputWatch.Enable(_hands.On);
+        _hands.OnChanged += on => InputWatch.Enable(on);
+        InputWatch.EscTwice += () => d.BeginInvoke(() =>
+            _icon?.ShowBalloonTip(4000, "Captain", "Agents stopped: Esc twice. Let them work again from this menu or Settings › Hands.", Forms.ToolTipIcon.Info));
+        LinkDeck();
+        _b.Changed += () => d.BeginInvoke(LinkDeck);
+    }
+
+    /// The link follows the deck the ask uses: its address and this PC's token.
+    void LinkDeck()
+    {
+        var now = (_b.Deck.Base, _b.Deck.Token);
+        if (_link == null || now == _linkedTo) return;
+        _linkedTo = now;
+        _link.Configure(now.Base, now.Token);
+    }
+
+    void HandsItems()
+    {
+        if (_lend == null || _link == null) return;
+        _lend.Checked = _hands.On;
+        var busy = _hands.Working != null || _link.Gates.Any(g => g.WorkingWindow != IntPtr.Zero);
+        _stop!.Enabled = busy;
+        _goOn!.Visible = _link.Gates.Any(g => g.Paused);
+        _letAll!.Visible = _hands.Stopped.Length > 0;
     }
 
     void Hint()
@@ -107,7 +161,7 @@ sealed class TrayApp
     {
         if (_settings == null)
         {
-            _settings = new SettingsWindow(_b);
+            _settings = new SettingsWindow(_b, _link == null ? null : new HandsParts(_hands, _link));
             _settings.KeyChanged += SetKey;
             _settings.LooksChanged += () => { if (_panel is { IsVisible: false }) Panel(); };
             _settings.Closed += (_, _) => _settings = null;
@@ -118,6 +172,9 @@ sealed class TrayApp
     void Quit()
     {
         _key.Stop();
+        _link?.Dispose();
+        InputWatch.Enable(false);
+        _frames?.CloseAll();
         if (_icon != null) { _icon.Visible = false; _icon.Dispose(); }
         _b.Front.Dispose();
         _app.Shutdown();

@@ -1,0 +1,198 @@
+// What the person has decided, and what is going on now (the Mac's HandsStore, Consent.swift). Kept as JSON in a
+// file of the app's own; a store with no file keeps nothing (the checks never touch the person's own answers).
+
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Captain.Core.Hands;
+
+public sealed record Working(string Agent, string App, bool Paused);
+
+public sealed record LogLine(DateTime At, string Agent, string App, string Words, bool Refused);
+
+public sealed class HandsStore
+{
+    sealed class Saved
+    {
+        public bool On { get; set; }
+        public bool Terminals { get; set; } = true;
+        public bool AnyApp { get; set; }
+        public bool NoAsk { get; set; }
+        public bool Front { get; set; } = true;
+        public Dictionary<string, Dictionary<string, string>> Answers { get; set; } = new();
+        public Dictionary<string, string> Names { get; set; } = new();
+        public List<string> Stopped { get; set; } = new();
+        public Dictionary<string, string> AgentNames { get; set; } = new();
+    }
+
+    readonly object _lock = new();
+    readonly string? _path;
+    Saved _s = new();
+    Working? _working;
+    readonly List<LogLine> _log = new();
+
+    /// Any change the person's pages or the link should hear.
+    public event Action? Changed;
+    /// The switch went on or off.
+    public event Action<bool>? OnChanged;
+    /// The list of stopped agents changed.
+    public event Action<string[]>? StoppedChanged;
+    /// What is being worked now changed.
+    public event Action<Working?>? WorkingChanged;
+    /// An agent was stopped (its session lets go of its window).
+    public event Action<string>? AgentStopped;
+
+    /// Agents with a session open here.
+    public readonly HashSet<string> Active = new();
+
+    /// *path* null: nothing is kept.
+    public HandsStore(string? path)
+    {
+        _path = path;
+        if (path == null || !File.Exists(path)) return;
+        try { _s = JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Json) ?? new Saved(); }
+        catch { _s = new Saved(); }
+    }
+
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+
+    void Save()
+    {
+        if (_path == null) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            var tmp = _path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(_s, Json));
+            File.Move(tmp, _path, true);
+        }
+        catch { }
+    }
+
+    T Read<T>(Func<Saved, T> f) { lock (_lock) return f(_s); }
+
+    void Write(Action<Saved> f)
+    {
+        lock (_lock) { f(_s); Save(); }
+        Changed?.Invoke();
+    }
+
+    // ── The person's switches ──
+
+    public bool On
+    {
+        get => Read(s => s.On);
+        set
+        {
+            if (On == value) return;
+            Write(s => s.On = value);
+            OnChanged?.Invoke(value);
+        }
+    }
+
+    /// Apps that run commands may be asked for (on unless the person turns them off).
+    public bool Terminals { get => Read(s => s.Terminals); set => Write(s => s.Terminals = value); }
+    /// Any app without the "let it use this app?" question (off until the person turns it on).
+    public bool AnyApp { get => Read(s => s.AnyApp); set => Write(s => s.AnyApp = value); }
+    /// No yes-question before a step that can't be taken back (off until the person turns it on, and says so twice).
+    public bool NoAsk { get => Read(s => s.NoAsk); set => Write(s => s.NoAsk = value); }
+    /// The window an agent works in comes to the front. On unless the person turns it off.
+    public bool Front { get => Read(s => s.Front); set => Write(s => s.Front = value); }
+
+    // ── Answers, app by app ──
+
+    /// The name *agent* goes by.
+    public string Label(string agent) => Read(s => s.AgentNames.GetValueOrDefault(agent) ?? agent);
+
+    public void NameAgent(string agent, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || Label(agent) == name) return;
+        Write(s => s.AgentNames[agent] = name.Length > 80 ? name[..80] : name);
+    }
+
+    /// "always" | "never" | null. "Only now" is never kept.
+    public string? Answer(string agent, string app) => Read(s => s.Answers.GetValueOrDefault(agent)?.GetValueOrDefault(app));
+
+    public void Set(string agent, string app, string name, string? answer)
+    {
+        Write(s =>
+        {
+            var mine = s.Answers.GetValueOrDefault(agent) ?? new Dictionary<string, string>();
+            if (answer == null) mine.Remove(app); else mine[app] = answer;
+            if (mine.Count == 0) s.Answers.Remove(agent); else s.Answers[agent] = mine;
+            if (answer != null) s.Names[app] = name;
+        });
+    }
+
+    /// Every kept answer: agent, app, the app's name, the answer.
+    public List<(string Agent, string App, string Name, string Answer)> AllAnswers() => Read(s =>
+        s.Answers.SelectMany(a => a.Value.Select(x => (a.Key, x.Key, s.Names.GetValueOrDefault(x.Key) ?? x.Key, x.Value))).ToList());
+
+    // ── Stop ──
+
+    public string[] Stopped => Read(s => s.Stopped.ToArray());
+
+    public bool IsStopped(string agent) => Read(s => s.Stopped.Contains(agent));
+
+    public void Stop(string agent)
+    {
+        Write(s => { if (!s.Stopped.Contains(agent)) s.Stopped.Add(agent); });
+        if (Working?.Agent == agent) Working = null;
+        Note(agent, "", "Stopped by the person.", refused: true);
+        StoppedChanged?.Invoke(Stopped);
+        AgentStopped?.Invoke(agent);
+    }
+
+    /// Stop from anywhere: every agent with a session here.
+    public void StopAll()
+    {
+        HashSet<string> all;
+        lock (_lock) all = new HashSet<string>(Active);
+        if (Working is { } w) all.Add(w.Agent);
+        foreach (var a in all) Stop(a);
+    }
+
+    public void LetAgain(string agent)
+    {
+        Write(s => s.Stopped.Remove(agent));
+        StoppedChanged?.Invoke(Stopped);
+    }
+
+    public void LetAll()
+    {
+        Write(s => s.Stopped.Clear());
+        StoppedChanged?.Invoke(Stopped);
+    }
+
+    // ── Now ──
+
+    public Working? Working
+    {
+        get { lock (_lock) return _working; }
+        set
+        {
+            lock (_lock)
+            {
+                if (_working == value) return;
+                _working = value;
+            }
+            WorkingChanged?.Invoke(value);
+            Changed?.Invoke();
+        }
+    }
+
+    public void Activate(string agent) { lock (_lock) Active.Add(agent); }
+
+    /// The record: plain words, never typed text or a field's value.
+    public void Note(string agent, string app, string words, bool refused = false)
+    {
+        lock (_lock)
+        {
+            _log.Add(new LogLine(DateTime.Now, agent, app, words, refused));
+            if (_log.Count > 200) _log.RemoveRange(0, _log.Count - 200);
+        }
+        Changed?.Invoke();
+    }
+
+    public List<LogLine> Log { get { lock (_lock) return _log.ToList(); } }
+}

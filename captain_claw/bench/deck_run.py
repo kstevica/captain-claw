@@ -172,6 +172,8 @@ class PrivateDeck:
             "FD_AUTH_ENABLED": "false",
             "FD_DATA_DIR": str(self.root / "data"),
             "HOME": str(home),
+            # Windows finds the home folder by USERPROFILE, not HOME.
+            **({"USERPROFILE": str(home)} if os.name == "nt" else {}),
             # One task may run as long as this run allows (a deck's own cap is 30 min).
             "FD_MCP_TASK_MAX_SECONDS": str(int(self.task_cap) + 60),
         })
@@ -203,7 +205,14 @@ class PrivateDeck:
         raise RuntimeError(f"Flight Deck did not come up in {timeout:g}s; see {self.log_path}")
 
     def stop(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
+        if self.proc is not None and self.proc.poll() is None and os.name == "nt":
+            # No process groups on Windows: the deck and what it started (its agents), by the deck's own pid.
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True, check=False)
+            try:
+                self.proc.wait(timeout=20)
+            except Exception:
+                pass
+        elif self.proc is not None and self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
                 self.proc.wait(timeout=20)

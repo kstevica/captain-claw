@@ -1,0 +1,481 @@
+// The channel to the person's Flight Deck (the Mac's Hands.swift, plan H3).
+//
+// With "Agents can use this PC" on, the app keeps one socket open to the deck it is connected to (/fd/clip/desk/ws).
+// The deck sends what one of the person's own agents asks ("act"); the answer goes back ("result").
+//
+// The channel carries requests and answers. It decides nothing: every request passes the gate exactly as one from the
+// self-test does, and there is no message that switches the PC on, answers for an app, says yes to a step, or lets a
+// stopped agent again. The deck can ask for less ("stop", "cancel", "turn_over"), never for more.
+//
+// Off (the switch, no deck, no token): no socket at all.
+
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Captain.Core.Hands;
+
+namespace Captain.Windows.Hands;
+
+public sealed class HandsLink : IDisposable
+{
+    public const int Protocol = 1;
+    /// The longest a question to the person may stay open for one request.
+    public const double LongestAsk = 45;
+    /// An agent quiet this long has finished its run as far as this PC can tell.
+    public const double QuietMeansOver = 600;
+
+    public readonly HandsStore Store;
+    /// Who answers the questions (a window of this app; the checks use a stand-in).
+    public Func<IAsker> MakeAsker;
+    /// Apps counted as answered "only now" for every agent (the checks' own fixture).
+    public HashSet<string> PreAllowed = new();
+    /// The host's say in each new session (the pointer's travel, the frame).
+    public Action<Session>? Prepare;
+    public string Machine = Environment.MachineName;
+    public string Version = "0";
+
+    public string Words { get; private set; } = "Off. No agent can reach this PC.";
+    public bool Connected { get; private set; }
+    bool _denied;
+    bool _waiting;
+    public event Action? Changed;
+
+    string _base = "";
+    string _token = "";
+    ClientWebSocket? _ws;
+    int _generation;
+    int _retries;
+    DateTime _lastHeard = DateTime.Now;
+    bool _lastLocked;
+    readonly object _lock = new();
+    readonly SemaphoreSlim _sendLock = new(1, 1);
+    readonly HashSet<string> _pending = new();
+    readonly HashSet<string> _dropped = new();
+    readonly Dictionary<string, DateTime> _lastAsked = new();
+    readonly Dictionary<string, Session> _sessions = new();
+    readonly Dictionary<string, Task> _queues = new();
+    readonly Dictionary<string, string> _current = new();
+    readonly System.Threading.Timer _beat;
+    readonly System.Threading.Timer _watch;
+
+    public HandsLink(HandsStore store, Func<IAsker> makeAsker)
+    {
+        Store = store;
+        MakeAsker = makeAsker;
+        store.OnChanged += _ => Reconnect();
+        store.StoppedChanged += list => Send(new JsonObject { ["type"] = "stopped", ["agents"] = J.Arr(list) });
+        store.WorkingChanged += _ => SendState();
+        store.AgentStopped += slug =>
+        {
+            Session? s;
+            lock (_lock) s = _sessions.GetValueOrDefault(slug);
+            if (s == null) return;
+            s.Gate.Asker.Cancel();
+            s.Gate.Release();
+        };
+        _beat = new System.Threading.Timer(_ => Beat(), null, 20_000, 20_000);
+        // Locked or unlocked: the deck hears it, so an agent is told before it asks.
+        _watch = new System.Threading.Timer(_ =>
+        {
+            var locked = Lock.IsLocked();
+            if (locked == _lastLocked) return;
+            _lastLocked = locked;
+            SendState();
+        }, null, 2000, 2000);
+    }
+
+    public void Dispose()
+    {
+        _beat.Dispose();
+        _watch.Dispose();
+        lock (_lock)
+        {
+            _generation++;
+            _ws?.Abort();
+            _ws = null;
+        }
+        DropSessions();
+    }
+
+    void SetState(string words, bool connected, bool waiting = false)
+    {
+        Words = words;
+        Connected = connected;
+        _waiting = waiting;
+        Changed?.Invoke();
+    }
+
+    /// Where the deck is and this PC's token for it ("" or null: none).
+    public void Configure(string baseUrl, string? token)
+    {
+        token ??= "";
+        baseUrl = baseUrl.TrimEnd('/');
+        if (baseUrl == _base && token == _token && (Connected || _waiting)) return;
+        _base = baseUrl;
+        _token = token;
+        _denied = false;
+        Reconnect();
+    }
+
+    Uri? Address
+    {
+        get
+        {
+            if (!Uri.TryCreate(_base, UriKind.Absolute, out var u)) return null;
+            var b = new UriBuilder(u) { Scheme = u.Scheme == "https" ? "wss" : "ws" };
+            b.Path = b.Path.TrimEnd('/') + "/fd/clip/desk/ws";
+            return b.Uri;
+        }
+    }
+
+    /// Close what is open and, if the person lends this PC, connect.
+    public void Reconnect()
+    {
+        int gen;
+        lock (_lock)
+        {
+            _generation++;
+            _ws?.Abort();
+            _ws = null;
+            gen = _generation;
+        }
+        if (!Store.On)
+        {
+            SetState("Off. No agent can reach this PC.", false);
+            DropSessions();
+            return;
+        }
+        if (_denied) return;
+        if (_token.Length == 0 || Address == null)
+        {
+            SetState("This PC isn't connected to a Flight Deck yet (Settings › Flight Deck).", false);
+            return;
+        }
+        if (!_waiting) SetState("Connecting to Flight Deck…", false);
+        _ = Task.Run(() => Connect(gen));
+    }
+
+    static JsonNode? WorkingJson(Working? w) => w == null ? null : new JsonObject { ["agent"] = w.Agent, ["app"] = w.App, ["paused"] = w.Paused };
+
+    async Task Connect(int gen)
+    {
+        var ws = new ClientWebSocket();
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await ws.ConnectAsync(Address!, cts.Token);
+        }
+        catch (Exception e)
+        {
+            ws.Dispose();
+            if (gen == _generation) Lost(e is OperationCanceledException ? "the deck isn't answering" : "the deck isn't answering");
+            return;
+        }
+        lock (_lock)
+        {
+            if (gen != _generation)
+            {
+                ws.Abort();
+                return;
+            }
+            _ws = ws;
+            _lastHeard = DateTime.Now;
+        }
+        _lastLocked = Lock.IsLocked();
+        // No "away" and no "files": this app has neither yet, and the deck refuses what needs them before sending it.
+        Send(new JsonObject
+        {
+            ["type"] = "hello", ["token"] = _token, ["machine"] = Machine, ["os"] = "windows", ["version"] = Version,
+            ["protocol"] = Protocol, ["stopped"] = J.Arr(Store.Stopped), ["working"] = WorkingJson(Store.Working), ["locked"] = _lastLocked,
+        });
+        var why = "the connection closed";
+        try
+        {
+            var buffer = new byte[64 * 1024];
+            while (gen == _generation)
+            {
+                var text = await Receive(ws, buffer);
+                if (text == null) break;
+                _lastHeard = DateTime.Now;
+                Handle(text);
+            }
+        }
+        catch (Exception e)
+        {
+            why = e is WebSocketException ? "the deck isn't answering" : e.Message.Split('\n')[0];
+        }
+        if (gen == _generation) Lost(why);
+    }
+
+    static async Task<string?> Receive(ClientWebSocket ws, byte[] buffer)
+    {
+        using var ms = new MemoryStream();
+        while (true)
+        {
+            var r = await ws.ReceiveAsync(buffer, CancellationToken.None);
+            if (r.MessageType == WebSocketMessageType.Close) return null;
+            ms.Write(buffer, 0, r.Count);
+            if (ms.Length > 32 * 1024 * 1024) return null;
+            if (r.EndOfMessage) return r.MessageType == WebSocketMessageType.Text ? Encoding.UTF8.GetString(ms.ToArray()) : "";
+        }
+    }
+
+    /// The runs this PC was carrying are over: questions are taken back, the frame comes off, and an app allowed "only
+    /// now" has to be asked for again.
+    void EndRuns(IEnumerable<string>? slugs = null)
+    {
+        List<(string, Session)> list;
+        lock (_lock) list = _sessions.Where(x => slugs == null || slugs.Contains(x.Key)).Select(x => (x.Key, x.Value)).ToList();
+        foreach (var (slug, s) in list)
+        {
+            if (slugs == null) s.Gate.Asker.Cancel();
+            s.Gate.Release();
+            lock (s.Gate.Once)
+            {
+                s.Gate.Once.Clear();
+                s.Gate.Once.UnionWith(PreAllowed);
+            }
+            s.TurnOver();
+            lock (_lock) _lastAsked.Remove(slug);
+        }
+    }
+
+    void Lost(string why)
+    {
+        lock (_lock)
+        {
+            _ws = null;
+            // Nobody waits any more for what was asked over that connection.
+            _dropped.UnionWith(_pending);
+        }
+        EndRuns();
+        if (_denied || !Store.On || _token.Length == 0) return;
+        _retries++;
+        SetState($"Not connected to Flight Deck ({why}). Trying again…", false, waiting: true);
+        var gen = _generation;
+        var delay = Math.Min(60, Math.Pow(2, Math.Min(_retries, 6)));
+        _ = Task.Delay(TimeSpan.FromSeconds(delay)).ContinueWith(_ =>
+        {
+            if (gen == _generation) Reconnect();
+        });
+    }
+
+    /// Every 20 s: say we're here; a deck silent for a minute is gone.
+    void Beat()
+    {
+        var now = DateTime.Now;
+        List<string> quiet;
+        lock (_lock) quiet = _lastAsked.Where(x => (now - x.Value).TotalSeconds > QuietMeansOver && !_current.ContainsKey(x.Key)).Select(x => x.Key).ToList();
+        if (quiet.Count > 0) EndRuns(quiet);
+        ClientWebSocket? ws;
+        lock (_lock) ws = _ws;
+        if (ws == null) return;
+        if ((now - _lastHeard).TotalSeconds > 65)
+        {
+            lock (_lock)
+            {
+                _generation++;
+                _ws?.Abort();
+            }
+            Lost("the deck went quiet");
+            return;
+        }
+        Send(new JsonObject { ["type"] = "ping" });
+    }
+
+    void SendState() => Send(new JsonObject { ["type"] = "state", ["working"] = WorkingJson(Store.Working), ["locked"] = Lock.IsLocked() });
+
+    void Send(JsonObject message)
+    {
+        ClientWebSocket? ws;
+        lock (_lock) ws = _ws;
+        if (ws == null) return;
+        var bytes = Encoding.UTF8.GetBytes(message.ToJsonString());
+        _ = Task.Run(async () =>
+        {
+            await _sendLock.WaitAsync();
+            try { await ws.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None); }
+            catch { }
+            finally { _sendLock.Release(); }
+        });
+    }
+
+    // ── What the deck says ──
+
+    void Handle(string text)
+    {
+        JsonObject? msg;
+        try { msg = JsonNode.Parse(text) as JsonObject; } catch (JsonException) { return; }
+        if (msg == null) return;
+        switch (J.S(msg, "type"))
+        {
+            case "welcome":
+                _retries = 0;
+                var who = J.S(msg, "user") ?? "";
+                SetState("Connected to Flight Deck" + (who.Length == 0 ? "." : $" as {who}."), true);
+                break;
+            case "denied":
+                // The token was removed on the deck: no retry until the PC is connected again.
+                _denied = true;
+                lock (_lock)
+                {
+                    _generation++;
+                    _ws?.Abort();
+                    _ws = null;
+                }
+                SetState("Flight Deck doesn't know this PC any more — connect it again (Settings › Flight Deck).", false);
+                break;
+            case "act":
+                Act(msg);
+                break;
+            case "cancel":
+                // The deck stopped waiting for that request: a question it has open is taken back, and the request
+                // itself is dropped (not started, or stopped before its next step).
+                if (J.S(msg, "id") is { } id)
+                {
+                    Session? s = null;
+                    lock (_lock)
+                    {
+                        if (!_pending.Contains(id)) break;
+                        _dropped.Add(id);
+                        var slug = _current.FirstOrDefault(x => x.Value == id).Key;
+                        if (slug != null) s = _sessions.GetValueOrDefault(slug);
+                    }
+                    s?.Gate.Asker.Cancel();
+                }
+                break;
+            case "turn_over":
+                if ((msg["agent"] as JsonObject) is { } a && J.S(a, "slug") is { } over)
+                {
+                    bool has;
+                    lock (_lock) has = _sessions.ContainsKey(over);
+                    if (has) EndRuns(new[] { over });
+                }
+                break;
+            case "stop":
+                // The person, from the deck. (There is no message that lets an agent again.)
+                var who2 = J.S(msg, "agent") ?? "";
+                if (who2.Length == 0) Store.StopAll(); else Store.Stop(who2);
+                break;
+        }
+    }
+
+    /// The person said go on for that agent (the label on the window, Settings, the tray menu).
+    public void GoOn(string slug)
+    {
+        Session? s;
+        lock (_lock) s = _sessions.GetValueOrDefault(slug);
+        s?.Gate.GoOn();
+    }
+
+    public void GoOnAll()
+    {
+        List<Session> all;
+        lock (_lock) all = _sessions.Values.ToList();
+        foreach (var s in all) s.Gate.GoOn();
+    }
+
+    public IEnumerable<HandsGate> Gates
+    {
+        get
+        {
+            lock (_lock) return _sessions.Values.Select(s => s.Gate).ToList();
+        }
+    }
+
+    Session SessionFor(string slug)
+    {
+        lock (_lock)
+        {
+            if (_sessions.TryGetValue(slug, out var have)) return have;
+            var gate = new HandsGate(Store, slug, MakeAsker(), new List<string> { _base }) { Locked = Lock.IsLocked };
+            lock (gate.Once) gate.Once.UnionWith(PreAllowed);
+            var s = new Session(gate);
+            Prepare?.Invoke(s);
+            InputWatch.Add(gate);
+            _sessions[slug] = s;
+            return s;
+        }
+    }
+
+    void DropSessions()
+    {
+        List<Session> all;
+        lock (_lock)
+        {
+            all = _sessions.Values.ToList();
+            _sessions.Clear();
+            _queues.Clear();
+            _current.Clear();
+        }
+        foreach (var s in all)
+        {
+            s.Gate.Asker.Cancel();
+            s.Gate.Release();
+        }
+    }
+
+    void Act(JsonObject msg)
+    {
+        var id = J.S(msg, "id");
+        var action = J.S(msg, "action");
+        if (id == null || action == null) return;
+        var agent = msg["agent"] as JsonObject;
+        var slug = agent != null ? J.S(agent, "slug") ?? "" : "";
+        if (slug.Length == 0)
+        {
+            Send(new JsonObject { ["type"] = "result", ["id"] = id, ["ok"] = false, ["code"] = "bad_request", ["error"] = "The request doesn't say which agent it is for." });
+            return;
+        }
+        if (agent != null && J.S(agent, "name") is { Length: > 0 } name) Store.NameAgent(slug, name);
+        var req = msg["args"] is JsonObject args ? (JsonObject)args.DeepClone() : new JsonObject();
+        req["action"] = action;
+        var wait = J.D(msg, "wait") ?? 50;
+        // Where the task came from when it didn't start at the PC: the deck's to say, never the agent's.
+        var from = J.S(msg, "from") is { Length: > 0 } f ? (f.Length > 60 ? f[..60] : f) : null;
+        var s = SessionFor(slug);
+        lock (_lock)
+        {
+            var before = _queues.GetValueOrDefault(slug) ?? Task.CompletedTask;
+            _pending.Add(id);
+            _lastAsked[slug] = DateTime.Now;
+            // One request of an agent at a time, in the order they came.
+            _queues[slug] = Task.Run(async () =>
+            {
+                try { await before; } catch { }
+                try
+                {
+                    lock (_lock)
+                    {
+                        if (_dropped.Contains(id)) return;      // the deck gave up on it before its turn came
+                        _current[slug] = id;
+                    }
+                    s.Gate.AskTimeout = Math.Max(5, Math.Min(LongestAsk, wait - 8));
+                    s.Gate.Remote = from;
+                    s.Dropped = () => { lock (_lock) return _dropped.Contains(id); };
+                    JsonObject outObj;
+                    try { outObj = await s.Run(req); }
+                    catch (Exception e) { outObj = new JsonObject { ["ok"] = false, ["code"] = "error", ["say"] = e.Message.Split('\n')[0] }; }
+                    s.Dropped = null;
+                    bool gone;
+                    lock (_lock)
+                    {
+                        if (_current.GetValueOrDefault(slug) == id) _current.Remove(slug);
+                        _lastAsked[slug] = DateTime.Now;
+                        gone = _dropped.Contains(id);
+                    }
+                    if (!gone) Send(OutlineText.Result(id, outObj));
+                }
+                finally
+                {
+                    lock (_lock)
+                    {
+                        _pending.Remove(id);
+                        _dropped.Remove(id);
+                    }
+                }
+            });
+        }
+    }
+}

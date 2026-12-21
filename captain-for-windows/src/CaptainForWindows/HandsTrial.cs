@@ -32,7 +32,7 @@ static class HandsTrial
         return 0;
     }
 
-    static string FixtureExe()
+    public static string FixtureExe()
     {
         var here = Path.Combine(AppContext.BaseDirectory, "Captain.Fixture.exe");
         if (File.Exists(here)) return here;

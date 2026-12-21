@@ -999,6 +999,36 @@ async def test_a_screen_clip_from_captain_for_windows_is_a_windows_turn(deck):
 
 
 @pytest.mark.asyncio
+async def test_a_screen_ask_says_which_computer_the_agents_work_first(deck, monkeypatch):
+    """D3: the computer the person asked from is the one heard from last; a browser's ask says nothing of one."""
+    from captain_claw.flight_deck import mac_hands as mh
+
+    monkeypatch.setattr(mh, "_HEARD", {})
+    c, jwt = deck["client"], deck["jwt"]
+    start = (await c.post("/fd/clip/pair", json={"browser": "Captain for Windows on Desk PC", "kind": "desktop",
+                                                  "os": "windows"})).json()
+    await c.post("/fd/browsers/pair", json={"code": start["code"]}, headers=jwt)
+    got = (await c.get(f"/fd/clip/pair/{start['pair_id']}")).json()
+    pc = {"Authorization": f"Bearer {got['token']}"}
+    meta = {"kind": "screen", "os": "windows", "agent": "scout", "action": "auto", "note": "",
+            "browser": "Captain for Windows on Desk PC", "captured_at": "2026-12-21T10:00:00Z",
+            "screen": {"app": "Notepad", "bundle": "Notepad.exe", "window": "notes.txt - Notepad", "url": "",
+                       "text_from": "accessibility"}}
+    res = await c.post("/fd/clip/send", headers=pc, files=_form(meta, screen=[("screen.md", b"# notes.txt\n")]))
+    assert res.status_code == 200, res.text
+    rows = (await c.get("/fd/browsers", headers=jwt)).json()["browsers"]
+    pc_id = next(r["id"] for r in rows if r["name"] == "Captain for Windows on Desk PC")
+    assert list(mh._HEARD.values()) == [pc_id]
+    await _until_done(c, pc, res.json()["clip_id"])
+    # A screen clip sent with a browser's token is no computer's.
+    monkeypatch.setattr(mh, "_HEARD", {})
+    browser = {"Authorization": f"Bearer {await _pair(c, jwt)}"}
+    res = await c.post("/fd/clip/send", headers=browser, files=_form(meta, screen=[("screen.md", b"# notes.txt\n")]))
+    assert res.status_code == 200 and mh._HEARD == {}
+    await _until_done(c, browser, res.json()["clip_id"])
+
+
+@pytest.mark.asyncio
 async def test_a_screen_clip_goes_to_screen_clips_and_the_agents_chat(deck):
     c = deck["client"]
     pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}

@@ -1139,3 +1139,24 @@ def test_what_the_person_adds_gives_the_request_over_before_the_next_round():
     # Nothing added: it goes on as ever.
     rig = Rig([plan(PRESS, finish=True, say="Done.")], [did()])
     assert rig.run(added=lambda: False).kind == "done"
+
+
+def test_on_a_pc_the_quick_way_is_told_of_a_pc_and_its_keys():
+    """D2: turbo's instructions say cmd for a Mac; working a PC (its apps answer says so) they say ctrl, and copied
+    presses ctrl+c there."""
+    class PcRig(Rig):
+        async def act(self, action: str, args: dict) -> dict:
+            got = await super().act(action, args)
+            return {**got, "os": "windows", "mac": "Desk PC"} if action == "apps" else got
+
+    copied = {"ok": True, "content": "All 3 steps done.", "data": {"in_app": "Excel", "done": 3, "steps": [
+        {"ok": True, "say": "Put 20 characters on the clipboard."}, {"ok": True, "say": "Sent ctrl+c to Excel."},
+        {"ok": True, "say": "The clipboard holds 4 characters.", "text": "a\tb\n"}]}}
+    rig = PcRig([plan({"action": "copied"}), plan(finish=True, say="It holds a and b.")], [copied])
+    rig.run("What is selected?")
+    system = rig.prompts[0][0]["content"]
+    assert system == mt.system_for("windows") and system.startswith("You work a person's Windows PC")
+    assert "cmd+" not in system and '{keys: "ctrl+s"}' in system and system.count("keys ctrl+v") == 2
+    assert next(args for action, args in rig.asked if action == "batch")["steps"][1]["keys"] == "ctrl+c"
+    # A Mac's are as they were.
+    assert mt.system_for("mac") == mt.SYSTEM and mt.system_for("") == mt.SYSTEM

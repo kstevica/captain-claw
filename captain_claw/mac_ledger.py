@@ -106,6 +106,7 @@ class Tally:
     lines: list[str] = field(default_factory=list)   # each act, as the check reads it
     pictures: int = 0         # pictures taken of its windows (each is a look as well)
     given: list[str] = field(default_factory=list)   # of those, the ones handed to the person: what each shows
+    pc: bool = False          # the computer worked is a PC (Captain for Windows): the person is told of their PC
 
     @property
     def used(self) -> bool:
@@ -132,6 +133,8 @@ class Tally:
         extra: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
         ok = bool(data.get("ok"))
         said = str((data.get("content") if ok else data.get("error")) or "")
+        if data.get("os") == "windows":
+            self.pc = True
         if str(data.get("code") or "") in SAID_NO:
             self.said_no = True
         if action == "batch":
@@ -272,12 +275,13 @@ def receipt_text(tally: Tally) -> str:
     sent = ""
     if tally.given:
         sent = "; a picture of it was sent to you" if len(tally.given) == 1 else f"; {len(tally.given)} pictures of it were sent to you"
+    word = "PC" if tally.pc else "Mac"
     if not tally.acted:
         if tally.failed:
             tries = "an action" if tally.failed == 1 else f"{tally.failed} actions"
-            return f"{NOTHING}: {tries} didn't go through" + sent
-        return ("Only looked at your Mac, nothing was changed" if tally.looked else NOTHING) + sent
-    text = f"On your Mac: {tally.acted} action{'s' if tally.acted != 1 else ''}"
+            return f"{NOTHING.replace('Mac', word)}: {tries} didn't go through" + sent
+        return (f"Only looked at your {word}, nothing was changed" if tally.looked else NOTHING.replace("Mac", word)) + sent
+    text = f"On your {word}: {tally.acted} action{'s' if tally.acted != 1 else ''}"
     if tally.apps:
         text += " in " + ", ".join(tally.apps[:3]) + (f" and {len(tally.apps) - 3} more" if len(tally.apps) > 3 else "")
     if tally.changed == tally.acted:
