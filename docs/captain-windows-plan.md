@@ -1,6 +1,6 @@
 # Captain for Windows: plan
 
-2026-12-21. Nothing built yet.
+2026-12-21. W0 is measured: the results are in `captain-windows-w0.md`. Nothing of the app is built yet.
 
 **Goal:** a Windows PC does what Captain for Mac does on a Mac, with the same rules:
 
@@ -177,8 +177,11 @@ captain-for-windows/
 ## Where Windows differs (requirements)
 
 1. **Keys only reach the window in front.** There's no reliable way to send keys to one program, as the Mac can.
-   UI Automation actions (press, tick, set a field's text, select) work behind other windows. Typing, shortcuts
-   and real clicks need the window in front. With "Bring the window an agent works in to the front" off, such a
+   UI Automation actions (press, tick, set a field's text, select) work behind other windows, but in W0 each one
+   that changed something also brought the window to the front. Reads never did. Classic Win32 controls also take
+   their own messages (`BM_CLICK`, `WM_COMMAND`, `EM_REPLACESEL`, `WM_CHAR` to the control), and those never moved
+   the window. W2 measures again from the tray app before these rules are written. Typing, shortcuts and real
+   clicks need the window in front. With "Bring the window an agent works in to the front" off, such a
    step waits for the person or is answered in words. It's never sent into whatever window has focus. Windows
    also limits which program may take focus. Use the known ways around that, and never take focus while the
    person types or holds a button.
@@ -315,9 +318,11 @@ the deck offers its own build.
 
 ## Open questions
 
-- Is FlaUI worth a dependency, or is our own thin wrapper over UI Automation's COM interface enough? W0 decides.
-- Is Windows' OCR good enough for drawn keys and small text, or should a small local OCR model ship with the app?
-  W0 and W3 decide.
+- FlaUI or our own thin wrapper over UI Automation's COM interface: settled in W0, our own wrapper.
+- Windows' OCR is good enough for text of 11px and up, with small text scaled 2× first (W0). It doesn't read lone
+  characters, so drawn keys need something else: a small local model, or picture logic without OCR. W3 decides.
+- How the ask reads a page in Chrome, whose pages didn't appear through UI Automation in W0: through Captain for
+  Chrome, or by turning on Chrome's accessibility. W1 decides.
 - Speech to text when the deck has no voice: Windows' own, or none?
 - An installer or a zip?
 - ARM64 builds: from the start, or after x64 works?

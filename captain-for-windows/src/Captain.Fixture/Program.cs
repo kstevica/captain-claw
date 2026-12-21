@@ -1,0 +1,63 @@
+// Captain.Fixture --kind forms|wpf --state <file> [--x <px> --y <px>]
+// A window of known controls that writes down what happened to it, after every change, as JSON in <file>.
+// forms: classic Win32 controls (WinForms wraps them) and a real Win32 menu bar, as older Windows apps have.
+// wpf:   the same controls in WPF.
+// Both show without taking focus, so starting one never pulls the person's window from them.
+
+using System.IO;
+using System.Text.Json;
+
+namespace Captain.Fixture;
+
+public sealed class State
+{
+    readonly string _path;
+    readonly Dictionary<string, object> _values = new();
+
+    public State(string path) { _path = path; }
+
+    public object? this[string key] => _values.GetValueOrDefault(key);
+
+    public void Set(string key, object value) { _values[key] = value; Write(); }
+
+    public void Bump(string key) => Set(key, (_values.GetValueOrDefault(key) as int? ?? 0) + 1);
+
+    public void Write()
+    {
+        var tmp = _path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(_values));
+        File.Move(tmp, _path, true);
+    }
+}
+
+static class Program
+{
+    static string? Arg(string[] args, string name)
+    {
+        var i = Array.IndexOf(args, name);
+        return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        var kind = Arg(args, "--kind") ?? "forms";
+        var path = Arg(args, "--state");
+        if (path == null) { Console.Error.WriteLine("--state <file> is needed"); return 2; }
+        var x = int.TryParse(Arg(args, "--x"), out var px) ? px : 80;
+        var y = int.TryParse(Arg(args, "--y"), out var py) ? py : 80;
+        var state = new State(path);
+        if (kind == "wpf")
+        {
+            var app = new System.Windows.Application();
+            app.Run(new WpfFixture(state, x, y));
+        }
+        else
+        {
+            System.Windows.Forms.Application.EnableVisualStyles();
+            System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
+            System.Windows.Forms.Application.Run(new FormsFixture(state, x, y));
+        }
+        return 0;
+    }
+}
