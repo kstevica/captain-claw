@@ -13,6 +13,10 @@
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.EnablePointerSupport" Value="true" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The page inside the hands fixture: Chromium, as Teams, the new Outlook and many apps hold their pages. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- WPF and WinForms share class names; each file says which it means. -->
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />

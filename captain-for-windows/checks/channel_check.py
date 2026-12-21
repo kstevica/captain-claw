@@ -1,4 +1,4 @@
-"""The channel between Flight Deck and Captain for Windows, end to end (W2, and files in W3).
+"""The channel between Flight Deck and Captain for Windows, end to end (W2, files in W3, live view in W4).
 
 Starts the deck's own routes for the hands (``mac_hands.py``) on a spare port, with a database, data folder and
 home of their own. Then starts the app against it (``--hands-link``: the real channel and the real gate, working
@@ -10,8 +10,9 @@ or changed: the app keeps nothing in this mode, only the fixture window is worke
 answered for is refused before anything of it is read.
 
 Files pass through a folder of the check's own (``--files``): a file the agent puts there comes marked as from
-the internet, a copy of it goes back, and a key file is never taken. The live view and handing web pages to Captain
-for Chrome come in later phases.
+the internet, a copy of it goes back, and a key file is never taken. The live view (``--live``) sends pictures of
+the worked fixture window; a stand-in for the agent's model describes them on the deck, and the privacy gate's "off"
+goes back to the app. Handing web pages to Captain for Chrome comes in a later phase.
 
     dotnet build captain-for-windows/CaptainForWindows.sln
     set PYTHONUTF8=1
@@ -49,7 +50,7 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 
-from captain_claw.flight_deck import agent_identity, agent_names, speaker_grants  # noqa: E402
+from captain_claw.flight_deck import agent_identity, agent_names, mac_stream, speaker_grants  # noqa: E402
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
 from captain_claw.flight_deck import browser_clip as bc  # noqa: E402
 from captain_claw.flight_deck import browser_hands as bh  # noqa: E402
@@ -73,6 +74,21 @@ def check(name: str, ok: bool, note: str = "", ms: int | None = None) -> bool:
     return bool(ok)
 
 
+def jpeg_size(data: bytes) -> tuple[int, int]:
+    """A JPEG's width and height, from its frame header; (0, 0) when it isn't one."""
+    if data[:2] != b"\xff\xd8":
+        return 0, 0
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            return 0, 0
+        marker, size = data[i + 1], int.from_bytes(data[i + 2:i + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+        i += 2 + size
+    return 0, 0
+
+
 def free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -84,8 +100,8 @@ def free_port() -> int:
 class App:
     """Captain for Windows in its --hands-link mode, with its lines of JSON read as they come."""
 
-    def __init__(self, binary: str, deck: str, token: str, answers: str):
-        self.binary, self.deck, self.token, self.answers = binary, deck, token, answers
+    def __init__(self, binary: str, deck: str, token: str, answers: str, live: str = ""):
+        self.binary, self.deck, self.token, self.answers, self.live = binary, deck, token, answers, live
         self.proc: asyncio.subprocess.Process | None = None
         self.events: list[dict] = []
         self.reader: asyncio.Task | None = None
@@ -95,6 +111,7 @@ class App:
                "CAPTAIN_FOR_WINDOWS_HOME": str(TMP / "app-home")}
         self.proc = await asyncio.create_subprocess_exec(
             self.binary, "--hands-link", "-deckURL", self.deck, "--answers", self.answers, "--files", str(FILES),
+            *(["--live", self.live] if self.live else []),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
         self.reader = asyncio.create_task(self._read())
 
@@ -188,7 +205,20 @@ async def main(binary: str) -> int:
         return out
 
     # The stand-in's answers, in the order the questions come: Explorer (no answer), Send (no), Send (yes).
-    pc = App(binary, base, token, "none,no,yes")
+    # Live view on, a picture every half second while an agent works the fixture (W4). The deck's describer stands in
+    # for the agent's model: no model is up in this check, and the privacy gate is the check's to say.
+    frames: list[bytes] = []
+    gate = {"on": False}
+
+    async def stand_in(owner, slug, data, mime):
+        frames.append(data)
+        return f"A window with a button “Press me” and a field “Name”. #{len(frames)}", 30
+
+    async def gated(owner):
+        return gate["on"]
+
+    mac_stream._describe, mac_stream._gated = stand_in, gated
+    pc = App(binary, base, token, "none,no,yes", live="0.5")
     try:
         await pc.start()
         if not await until(lambda: pc.last("started") or pc.last("error"), 25) or pc.last("error"):
@@ -266,6 +296,35 @@ async def main(binary: str) -> int:
             check("a picture of the window comes back in the answer", shot.get("ok") is True
                   and len(shot.get("image") or "") > 1000 and shot.get("image_type") == "image/jpeg",
                   (shot.get("error") or shot.get("content") or "")[:200])
+
+            # Live view (W4): while the agent works the fixture window, pictures of it go to the deck, are described
+            # there, and the agent reads them as words.
+            check("live view: the deck said in its welcome that it takes pictures", pc.last().get("deck_live") is True,
+                  json.dumps({k: pc.last().get(k) for k in ("deck_live", "live")}))
+            await act("look", {"app": fx})
+            came = await until(lambda: len(frames) >= 2, 15)
+            seen = (await client.post("/fd/mac-hands/agent/live", headers=agent, json={"watch": 0})).json()
+            sizes = [jpeg_size(f) for f in frames]
+            check("live view: pictures of the worked window reach the deck, and the agent reads them as words",
+                  came and seen.get("ok") is True and "Press me" in seen.get("content", "")
+                  and "Captain hands fixture" in seen.get("content", "") and "about every 0.5 s" in seen.get("content", ""),
+                  (seen.get("content") or seen.get("error") or "")[:300])
+            check("live view: each a JPEG of at most 960 a side", bool(sizes) and all(0 < max(wh) <= 960 for wh in sizes),
+                  str(sizes[:4]))
+            said = await until(lambda: "Sending:" in pc.last().get("live", "") and "described in about" in pc.last().get("live", ""), 8)
+            check("live view: the app says what it is sending", said, pc.last().get("live", ""))
+            # The privacy gate: the deck says off, the app stops for the run and says why.
+            gate["on"] = True
+            kept = mac_stream._LIVE.get(("person", "scout"))
+            if kept is not None:
+                kept.gate_at = 0.0                 # the gate's answer is asked again with the next picture
+            off = await until(lambda: "privacy gate" in pc.last().get("live", ""), 10)
+            before = len(frames)
+            await asyncio.sleep(1.5)
+            told_off = (await client.post("/fd/mac-hands/agent/live", headers=agent, json={"watch": 0})).json()
+            check("live view: with the privacy gate on, the deck says off, the app stops sending and says so",
+                  off and len(frames) == before and told_off.get("code") == "no_live" and "privacy gate" in told_off.get("error", ""),
+                  pc.last().get("live", "") + " | " + told_off.get("error", "")[:160])
 
             # The person's rules hold through the channel.
             asked = len(pc.last().get("asked", []))

@@ -47,7 +47,7 @@ public static class J
     public static JsonArray Arr(IEnumerable<string> items) => new(items.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
 }
 
-public sealed partial class Session
+public sealed partial class Session : IDisposable
 {
     public const int MaxSteps = 10;
     /// Requests that change nothing.
@@ -100,7 +100,17 @@ public sealed partial class Session
     string _lastExe = "";
     int _walks;
     double _walkMs;
+    /// Readings used again instead of reading the window (a request's cost).
+    int _reused;
     readonly Dictionary<IntPtr, (List<string> Lines, DateTime At)> _baselines = new();
+
+    /// The app's own change signals, window by window (Signals.cs).
+    readonly Signals _signals = new();
+    /// The last reading of each window, of each kind, with the count of its app's signals from before it was made.
+    sealed record KeptOutline(Outline Outline, bool All, bool Assign, DateTime At, long Ever);
+    readonly Dictionary<IntPtr, List<KeptOutline>> _readings = new();
+    /// How long a reading is used again when the app has signalled nothing.
+    public const double KeptFor = 6;
 
     /// What the agent has been told of each window: its last look, brought up to date by what each act answered. A
     /// later look answers with the difference.
@@ -122,6 +132,9 @@ public sealed partial class Session
     readonly List<IntPtr> _batchOrder = new();
     /// Windows looked at before: only a first look waits for a page to fill in.
     readonly HashSet<IntPtr> _seen = new();
+    /// Windows whose pages were woken: Chromium (WebView2, Edge, Electron) builds a page's tree only when asked the
+    /// way screen readers ask (Web.cs), and an app with a page inside it otherwise shows an empty pane there.
+    readonly HashSet<IntPtr> _woken = new();
     /// The window where text or keys last went, by app: where the agent has been typing.
     readonly Dictionary<int, IntPtr> _typedIn = new();
 
@@ -143,6 +156,7 @@ public sealed partial class Session
         {
             _walks = 0;
             _walkMs = 0;
+            _reused = 0;
         }
         try
         {
@@ -236,7 +250,7 @@ public sealed partial class Session
         if (_lastExe.Length > 0) outObj["in_exe"] = _lastExe;
         outObj["action"] = action;
         outObj["ms"] = (int)clock.ElapsedMilliseconds;
-        if (!inBatch) outObj["cost"] = new JsonObject { ["walks"] = _walks, ["walk_ms"] = (int)_walkMs };
+        if (!inBatch) outObj["cost"] = new JsonObject { ["walks"] = _walks, ["walk_ms"] = (int)_walkMs, ["reused"] = _reused };
         return outObj;
     }
 
@@ -346,18 +360,36 @@ public sealed partial class Session
     /// Read a window (or a part of one). A window that shows the person's Flight Deck is refused: nothing of it is kept.
     Outline WalkWindow(IntPtr win, bool all = false, bool assign = true, UIA.IUIAutomationElement? root = null)
     {
+        // The app's signals are counted from before the reading: one that comes during it makes it old.
+        var ever = root == null ? _signals.Ever(win) : null;
         var clock = Stopwatch.StartNew();
         try
         {
+            if (root == null && _woken.Add(win) && Web.Wake(win) > 0) Thread.Sleep(400);
             var el = root ?? Uia.FromHandle(win);
             var o = Outline.Walk(el, win, all, budget: all ? 4.0 : 2.5, maxNodes: all ? 20_000 : 8000, minimized: Native.IsIconic(win));
             // The page a browser's window shows, as its address bar reads now.
             foreach (var e in o.Items)
             {
                 if (e.Type != Uia.Type.Edit) continue;
-                if (AddressBar.LooksLikeAddress(e.Label, e.Value) is { } address && Gate.ShowsDeck(address)) throw DeckNow;
+                if (AddressBar.LooksLikeAddress(e.Label, e.Value) is { } address && Gate.ShowsDeck(address))
+                {
+                    _readings.Remove(win);
+                    throw DeckNow;
+                }
             }
             if (assign) o.AssignRefs(Refs, Apps.PidOf(win), win);
+            // Kept for the next step, unless it holds a page (a page doesn't always say it changed) or wasn't read to
+            // the end.
+            if (root == null)
+            {
+                var mine = _readings.GetValueOrDefault(win)?.Where(x => x.All != all || x.Assign != assign).ToList() ?? new();
+                if (ever is { } n && !o.SawWeb && !o.HitDeadline) mine.Add(new KeptOutline(o, all, assign, DateTime.Now, n));
+                if (mine.Count > 0) _readings[win] = mine; else _readings.Remove(win);
+                if (_readings.Count > 24)
+                    foreach (var k in _readings.Where(x => x.Value.All(r => (DateTime.Now - r.At).TotalSeconds >= KeptFor)).Select(x => x.Key).ToList())
+                        _readings.Remove(k);
+            }
             return o;
         }
         finally
@@ -366,6 +398,26 @@ public sealed partial class Session
             _walkMs += clock.Elapsed.TotalMilliseconds;
         }
     }
+
+    /// The last reading of *win* of this kind, when its app has signalled nothing since and it is recent. (A window
+    /// that changes without saying so is read again by anything that finds nothing in this.)
+    Outline? KeptWalk(IntPtr win, bool all = false, bool assign = true)
+    {
+        if (!_readings.TryGetValue(win, out var list) || list.FirstOrDefault(x => x.All == all && x.Assign == assign) is not { } k) return null;
+        if (_signals.Now(win) is not { } now || now != k.Ever || (DateTime.Now - k.At).TotalSeconds >= KeptFor || !Native.IsWindow(win))
+        {
+            list.Remove(k);
+            if (list.Count == 0) _readings.Remove(win);
+            return null;
+        }
+        _reused++;
+        return k.Outline;
+    }
+
+    /// Nothing read of this window is used again (an act was just done in it).
+    void ForgetKept(IntPtr win) => _readings.Remove(win);
+
+    public void Dispose() => _signals.Dispose();
 
     public static T? Pat<T>(UIA.IUIAutomationElement el, int id) where T : class
     {
@@ -379,6 +431,19 @@ public sealed partial class Session
             _ = el.CurrentControlType;
             _ = el.GetRuntimeId();
             return true;
+        }
+        catch { return false; }
+    }
+
+    /// An element the app took out of its window can go on answering for as long as the app keeps it (WPF does: its
+    /// way up still leads to the window), but it has no place and is off screen. So is a thing scrolled out of sight:
+    /// that one is found again where it is (Resolve), at the cost of a reading.
+    static bool TakenOut(UIA.IUIAutomationElement el)
+    {
+        try
+        {
+            var r = el.CurrentBoundingRectangle;
+            return r.right <= r.left && r.bottom <= r.top && el.CurrentIsOffscreen != 0;
         }
         catch { return false; }
     }
@@ -450,7 +515,7 @@ public sealed partial class Session
         if (!Refs.Entries.TryGetValue(r, out var entry)) throw new Fail("no_ref", $"There is no {r}. Refs come from look and find.");
         var app = Apps.Of(entry.Pid);
         if (app != null) Make(app);
-        if (Alive(entry.Ui) && TypeNow(entry.Ui) == entry.Type) return entry;
+        if (Alive(entry.Ui) && TypeNow(entry.Ui) == entry.Type && !TakenOut(entry.Ui)) return entry;
         if (app == null) throw new Fail("gone", $"The app that had {r} has quit.");
         var fits = new List<(Item Item, IntPtr Win)>();
         // What's on screen first; everything only when nothing there fits.
@@ -500,6 +565,20 @@ public sealed partial class Session
             {
                 try { Enter(t, win, Use.Read); }
                 catch (Fail) { continue; }
+            }
+            // The reading kept from the step before, when the app has said nothing since and exactly one thing in it
+            // fits and is still there. Anything else is settled by reading the window.
+            if (KeptWalk(win) is { } kept)
+            {
+                var had = Matches(kept, q, kind, controlsOnly: true);
+                var only = had.Exact.Count > 0 ? had.Exact : had.Loose;
+                if (only.Count > 1)
+                {
+                    var shown = only.Where(e => !e.OffScreen && e.Enabled).ToList();
+                    if (shown.Count == 1) only = shown;
+                }
+                if (only.Count == 1 && Refs.Entries.TryGetValue(only[0].Ref, out var still) && Alive(still.Ui)) return (only[0].Ref, still);
+                _reused--;
             }
             // What's on screen first; the whole window only when that finds nothing.
             var hits = Matches(WalkWindow(win), q, kind, controlsOnly: true);
@@ -706,7 +785,8 @@ public sealed partial class Session
         var w = WalkWindow(win, all);
         // A web page builds its tree when first asked: a thin answer gets a second question.
         var first = _seen.Add(win);
-        for (var tries = 0; tries < 3 && (Apps.IsBrowser(t.Exe) && w.Nodes < 40 || first && tries == 0 && w.Items.Count == 0); tries++)
+        var pages = first && !w.SawWeb && Web.Surfaces(win).Count > 0;      // a page inside that hasn't filled in yet
+        for (var tries = 0; tries < 3 && (Apps.IsBrowser(t.Exe) && w.Nodes < 40 || first && tries == 0 && w.Items.Count == 0 || pages && !w.SawWeb); tries++)
         {
             await Task.Delay(350);
             w = WalkWindow(win, all);
@@ -768,8 +848,26 @@ public sealed partial class Session
         Enter(t, win, Use.Read);
         await BringForward(t, win);
         // A walk of everything (a list of a thousand rows is all read); only the matches get refs.
-        var w = WalkWindow(win, all: true, assign: false);
-        var hits = Matches(w, q, J.S(req, "kind"), controlsOnly: false);
+        Outline w;
+        (List<Item> Exact, List<Item> Loose) hits;
+        if (KeptWalk(win, all: true, assign: false) is { } kept)
+        {
+            w = kept;
+            hits = Matches(w, q, J.S(req, "kind"), controlsOnly: false);
+            // "Nothing" is never said from memory, and neither is a thing that has gone.
+            var some = hits.Exact.Concat(hits.Loose).Take(25).ToList();
+            if (some.Count == 0 || some.Any(e => !Alive(e.Ui)))
+            {
+                _reused--;
+                w = WalkWindow(win, all: true, assign: false);
+                hits = Matches(w, q, J.S(req, "kind"), controlsOnly: false);
+            }
+        }
+        else
+        {
+            w = WalkWindow(win, all: true, assign: false);
+            hits = Matches(w, q, J.S(req, "kind"), controlsOnly: false);
+        }
         var limit = Math.Clamp(J.I(req, "limit") ?? 25, 1, 100);
         var found = hits.Exact.Concat(hits.Loose).OrderBy(e => e.Kind == Item.Kinds.Control ? 0 : 1).ToList();
         var lines = found.Take(limit).Select(e =>
@@ -871,7 +969,7 @@ public sealed partial class Session
             {
                 var lines = _baselines.TryGetValue(window, out var b) && (DateTime.Now - b.At).TotalSeconds < 2
                     ? b.Lines
-                    : OutlineText.Bare(WalkWindow(window).Lines());
+                    : OutlineText.Bare((KeptWalk(window) ?? WalkWindow(window)).Lines());
                 if (batching)
                 {
                     _batchBefore![window] = lines;
@@ -890,6 +988,7 @@ public sealed partial class Session
 
         var done = await body();
         _baselines.Clear();
+        ForgetKept(window);
 
         // Settling: no signal of the app's own is listened to here, so a fixed moment (most), a short one (quiet) for an
         // act that has seen its own effect already.
@@ -1022,6 +1121,7 @@ public sealed partial class Session
     {
         _told.Clear();
         _baselines.Clear();
+        _readings.Clear();
         _typedIn.Clear();
     }
 

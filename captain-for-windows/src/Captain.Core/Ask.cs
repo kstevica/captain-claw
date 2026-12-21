@@ -60,7 +60,7 @@ public static class Ask
     public static string Iso(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
     public static Dictionary<string, object?> Meta(ScreenCapture c, Chips chips, string agent, string action, string note,
-        string label, bool aloud = false)
+        string label, bool aloud = false, Dictionary<string, object?>? turbo = null)
     {
         var screen = new Dictionary<string, object?>
         {
@@ -72,11 +72,13 @@ public static class Ask
             {
                 ["role"] = p.Role, ["text"] = p.Text, ["app"] = p.App, ["x"] = (int)p.X, ["y"] = (int)p.Y,
             };
-        return new Dictionary<string, object?>
+        var meta = new Dictionary<string, object?>
         {
             ["kind"] = "screen", ["os"] = Os, ["agent"] = agent, ["action"] = action, ["note"] = note, ["browser"] = label,
             ["captured_at"] = Iso(c.CapturedAt), ["screen"] = screen, ["aloud"] = aloud,
         };
+        if (turbo != null) meta["turbo"] = turbo;
+        return meta;
     }
 
     public static List<FormPart> Parts(ScreenCapture c, Chips chips)
@@ -94,12 +96,17 @@ public static class Ask
 
     /// A question about what was sent before: the same folder, nothing captured again.
     public static Dictionary<string, object?> FollowUp(string agent, string note, string label, string folder, string app,
-        string window, bool aloud = false) => new()
+        string window, bool aloud = false, Dictionary<string, object?>? turbo = null)
     {
-        ["kind"] = "screen", ["os"] = Os, ["agent"] = agent, ["action"] = "ask", ["note"] = note, ["browser"] = label,
-        ["follow_up"] = new Dictionary<string, object?> { ["folder"] = folder },
-        ["screen"] = new Dictionary<string, object?> { ["app"] = app, ["window"] = window }, ["aloud"] = aloud,
-    };
+        var meta = new Dictionary<string, object?>
+        {
+            ["kind"] = "screen", ["os"] = Os, ["agent"] = agent, ["action"] = "ask", ["note"] = note, ["browser"] = label,
+            ["follow_up"] = new Dictionary<string, object?> { ["folder"] = folder },
+            ["screen"] = new Dictionary<string, object?> { ["app"] = app, ["window"] = window }, ["aloud"] = aloud,
+        };
+        if (turbo != null) meta["turbo"] = turbo;
+        return meta;
+    }
 
     /// "1,234 chars", "12.3k chars": a chip's count.
     public static string Chars(int n) => n >= 1000

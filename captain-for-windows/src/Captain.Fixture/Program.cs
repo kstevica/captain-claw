@@ -1,9 +1,10 @@
-// Captain.Fixture --kind forms|wpf|closed|hands --state <file> [--x <px> --y <px>]
+// Captain.Fixture --kind forms|wpf|closed|hands --state <file> [--x <px> --y <px>] [--canvas]
 // A window of known controls that writes down what happened to it, after every change, as JSON in <file>.
 // forms: classic Win32 controls (WinForms wraps them) and a real Win32 menu bar, as older Windows apps have.
 // wpf:   the same controls in WPF.
 // closed: an app that doesn't share its text (drawn words, a selection Ctrl+C copies), for the ask's fallbacks.
-// hands: the Mac's hands fixture for Windows: plain controls, and what the rules need (Send, a confirm, a secret).
+// hands: the Mac's hands fixture for Windows: plain controls, and what the rules need (Send, a confirm, a secret);
+//        a WinForms part and a page (WebView2) inside it; --canvas opens its drawn window too.
 // Each shows without taking focus, so starting one never pulls the person's window from them.
 
 using System.IO;
@@ -69,7 +70,7 @@ static class Program
             app.Run(kind switch
             {
                 "wpf" => new WpfFixture(state, x, y),
-                "hands" => new HandsFixture(state, x, y),
+                "hands" => new HandsFixture(state, x, y, args.Contains("--canvas")),
                 _ => new ClosedFixture(state, x, y),
             });
         }

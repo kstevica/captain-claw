@@ -1,5 +1,5 @@
 // Captain Settings: Flight Deck (address, pairing, the agent), Trigger (the held key), What it reads, Hands
-// (SettingsHands.cs), General.
+// (SettingsHands.cs), Turbo and Live view (SettingsSpeed.cs), General.
 // Port of the ask side of SettingsView.swift, in its words.
 
 using System.Windows;
@@ -52,7 +52,12 @@ sealed partial class SettingsWindow : Window
         _tabs.Items.Add(Page("Flight Deck", "deck", DeckPage()));
         _tabs.Items.Add(Page("Trigger", "trigger", TriggerPage()));
         _tabs.Items.Add(Page("What it reads", "reads", ReadsPage()));
-        if (hands != null) _tabs.Items.Add(Page("Hands", "hands", HandsPage(hands)));
+        if (hands != null)
+        {
+            _tabs.Items.Add(Page("Hands", "hands", HandsPage(hands)));
+            _tabs.Items.Add(Page("Turbo", "turbo", TurboPage(hands)));
+            _tabs.Items.Add(Page("Live view", "live", LiveViewPage(hands)));
+        }
         _tabs.Items.Add(Page("General", "general", GeneralPage()));
 
         var root = new DockPanel();

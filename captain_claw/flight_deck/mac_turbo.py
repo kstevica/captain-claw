@@ -159,6 +159,16 @@ Rules:
 
 
 
+def describe_for(os_name: str) -> str:
+    """The picture's description asked for, naming the computer it is from."""
+    return DESCRIBE.replace("on a Mac", "on a Windows PC") if os_name == "windows" else DESCRIBE
+
+
+def computer(os_name: str) -> str:
+    """What the person calls the computer worked, in a status line: "Mac" or "PC"."""
+    return "PC" if os_name == "windows" else "Mac"
+
+
 def system_for(os_name: str) -> str:
     """The instructions, in the words and keys of the computer worked: a Windows PC (Captain for Windows) has
     ctrl where a Mac has cmd."""
@@ -374,6 +384,15 @@ def named_app(request: str, apps: list[dict[str, Any]]) -> str:
 
 # ── Jev's questions ───────────────────────────────────────────────────
 
+def sort_for(os_name: str) -> dict[str, Any]:
+    """Jev's first question, in the words of the computer worked."""
+    if os_name != "windows":
+        return SORT
+    job = SORT["job"]
+    return {"job": {**job, "instructions": job["instructions"].replace("their Mac", "their Windows PC"),
+                    "options": {k: v.replace("their Mac", "their Windows PC") for k, v in job["options"].items()}}}
+
+
 SORT = {
     "job": {
         "type": "choice",
@@ -435,7 +454,7 @@ class _Work:
                  app: str, window: str, recent: list[str], pointing: str = "", pictures: str = "off",
                  describe: Describe | None = None, sort: bool = True, max_rounds: int = 0,
                  max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False,
-                 added: Callable[[], bool] | None = None) -> None:
+                 added: Callable[[], bool] | None = None, os_name: str = "") -> None:
         self.added = added                # whether the person has added to the request since
         self.request = str(request or "").strip()[:REQUEST_CHARS]
         self._act, self._think, self._jev = act, think, jev
@@ -459,7 +478,10 @@ class _Work:
         self.pictures = pictures if pictures in PICTURES and jev is not None and (pictures != "describe" or describe) else "off"
         self._describe = describe
         self.in_app = ""                  # the app the last step was in
-        self.os = ""                      # the computer's ("mac" / "windows"), from its first answer
+        # The computer's ("mac" / "windows"): as the deck last heard it say, then from its first answer.
+        self.os = os_name if os_name in ("mac", "windows") else ""
+        if self.os:
+            self.messages[0] = {"role": "system", "content": system_for(self.os)}
         self.unseen: list[dict[str, Any]] = []      # steps that went through and showed no change
         self.entered: list[list[dict[str, Any]]] = []       # rounds that went through and put text somewhere named
 
@@ -550,7 +572,7 @@ class _Work:
 
     async def _first(self) -> str | None:
         """The request with the window it is about; None when there is no Mac to work."""
-        self.emit("activity", "Looking at your Mac")
+        self.emit("activity", f"Looking at your {computer(self.os)}")
         opened = await self.act("apps", {})
         if opened.get("code") in UNREACHED or opened.get("no_mac"):
             return None
@@ -738,7 +760,7 @@ class _Work:
 
     async def _sort(self) -> bool:
         """Is it, by Jev, a job for the full agent?"""
-        values = await self.jev({"request": self.request, "app in front": self.app}, SORT)
+        values = await self.jev({"request": self.request, "app in front": self.app}, sort_for(self.os))
         job = values.get("job")
         return isinstance(job, dict) and job.get("choice") == "long" and (job.get("confidence") or 0) >= SORT_SURE
 
@@ -999,7 +1021,7 @@ async def work(request: str, *, act: Act, think: Think, jev: AskJev | None = Non
                app: str = "", window: str = "", recent: list[str] | None = None, pointing: str = "",
                pictures: str = "off", describe: Describe | None = None, sort: bool = True, max_rounds: int = 0,
                max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False,
-               added: Callable[[], bool] | None = None) -> Outcome:
+               added: Callable[[], bool] | None = None, os_name: str = "") -> Outcome:
     """Do *request* on the person's Mac. *app* / *window*: where the person was when they asked;
     *pointing*: what was under their pointer or selected then. *pictures*: whether Jev's checks get a
     picture of the window after the steps: "send" (the picture itself) or "describe" (what *describe*
@@ -1008,11 +1030,13 @@ async def work(request: str, *, act: Act, think: Think, jev: AskJev | None = Non
     left at 0 are the module's own; *max_wall_s* counts the Mac's and the person's time as well.
     *last_worked*: with no app named or given, start from the window this agent last worked (the Mac knows
     which), not from the list of apps alone. *part*: the agent gave it in the middle of its turn (``PART``).
-    *added*: true once the person has added to the request: it is given over before the next round."""
+    *added*: true once the person has added to the request: it is given over before the next round.
+    *os_name*: the computer's ("mac" / "windows") when known before its first answer, for the words it is
+    spoken of in."""
     return await _Work(request, act=act, think=think, jev=jev, emit=emit, app=app, window=window,
                        recent=list(recent or []), pointing=pointing, pictures=pictures, describe=describe,
                        sort=sort, max_rounds=max_rounds, max_own_s=max_own_s, max_wall_s=max_wall_s,
-                       last_worked=last_worked, part=part, added=added).run()
+                       last_worked=last_worked, part=part, added=added, os_name=os_name).run()
 
 
 def pointing_at(pointer: Any, selected: str) -> str:
@@ -1100,11 +1124,11 @@ async def _complete(host: str, port: int, auth: str, messages: list[dict[str, An
     return text, used
 
 
-async def _describe_with(host: str, port: int, auth: str, data: bytes, mime: str) -> tuple[str, int]:
+async def _describe_with(host: str, port: int, auth: str, data: bytes, mime: str, os_name: str = "mac") -> tuple[str, int]:
     """What the agent's model (or its vision fallback) says a picture of a window shows; "" when nothing there sees pictures."""
     import base64
 
-    messages = [{"role": "user", "content": DESCRIBE,
+    messages = [{"role": "user", "content": describe_for(os_name),
                  "images": [{"data": base64.b64encode(data).decode("ascii"), "mime": mime, "label": "the window"}]}]
     text, used, data_ = await _borrow(host, port, auth, messages, 400)
     seen = (data_.get("pictures") or {}).get("seen") if isinstance(data_.get("pictures"), dict) else ""
@@ -1175,6 +1199,8 @@ async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int,
     if await _gated(owner):
         return Outcome("hand_over", why="the privacy gate is on")
     tokens = 0
+    tried = mac_hands._for_agent(owner, slug)
+    os_name = tried[0].os if tried else ""      # the computer its steps go to first: the words for it
 
     async def act(action: str, args: dict[str, Any]) -> dict[str, Any]:
         return await mac_hands.act_for(owner, slug, mac_hands.ActBody(action=action, args=args, origin=origin))
@@ -1187,7 +1213,7 @@ async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int,
 
     async def describe(data: bytes, mime: str) -> str:
         nonlocal tokens
-        text, used = await _describe_with(host, port, auth, data, mime)
+        text, used = await _describe_with(host, port, auth, data, mime, os_name or "mac")
         tokens += used
         return text
 
@@ -1198,7 +1224,7 @@ async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int,
                       "last_worked": True, "part": True} if part else {}
             out = await work(request, act=act, think=think, jev=await _jev_for(owner, slug) if jev else None,
                              pictures=pictures, describe=describe, emit=emit, app=app, window=window, pointing=pointing,
-                             recent=[] if part else recent(owner, slug), added=added, **limits)
+                             recent=[] if part else recent(owner, slug), added=added, os_name=os_name, **limits)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — the full agent is always there to take it
@@ -1221,13 +1247,20 @@ async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int,
 
 # ── A part of a full turn, given back by the agent ────────────────────
 #
-# Turbo is the person's switch in Captain for Mac, and it travels with each request from there.
+# Turbo is the person's switch in Captain for Mac (and Captain for Windows), and it travels with each request from there.
 # The last word on it is kept here, in memory: a part is worked the quick way only while it says on.
 
 _WANTS: dict[str, dict[str, Any] | None] = {}
 
 TURBO_OFF = ("The quick way is not switched on for this person (Captain for Mac → Settings → Turbo). "
              "Do the steps yourself with the other actions, and don't ask for it again in this turn.")
+
+
+def turbo_off(owner: str) -> str:
+    """Turbo is off: where the person switches it on (a PC's words when every computer they have connected is one)."""
+    from captain_claw.flight_deck import mac_hands
+
+    return TURBO_OFF.replace("Captain for Mac", "Captain for Windows") if mac_hands._pcs_only(owner) else TURBO_OFF
 GATE_ON = ("The quick way isn't used while this person's privacy gate is on. Do the steps yourself with the other "
            "actions, and don't ask for it again in this turn.")
 QUICK_HINT = ("The person has Turbo on: they want what is done in windows done the quick way. So every part of this "
@@ -1272,7 +1305,7 @@ async def part_for(owner: str, slug: str, goal: str, *, app: str = "", window: s
     *owner* and *slug* are Flight Deck's own word for the caller, as for every request of an agent's to the Mac."""
     asked = wants(owner)
     if asked is None:
-        return {"ok": False, "code": "turbo_off", "error": TURBO_OFF}
+        return {"ok": False, "code": "turbo_off", "error": turbo_off(owner)}
     goal = str(goal or "").strip()[:PART_GOAL_CHARS]
     if not goal:
         return {"ok": False, "code": "bad_request", "error": "quick needs goal: what to get done, in words."}

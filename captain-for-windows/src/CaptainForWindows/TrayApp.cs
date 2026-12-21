@@ -2,6 +2,7 @@
 // ring, the panel and Settings. One per person signed in: starting it again opens Settings in the one running.
 
 using System.Windows;
+using Captain.Core;
 using Captain.Core.Hands;
 using Captain.Windows;
 using Captain.Windows.Hands;
@@ -94,6 +95,15 @@ sealed class TrayApp
         _frames = new Frames(d);
         var pointer = new AgentPointer(d);
         _link = new HandsLink(_hands, () => new AskWindow(d)) { Machine = Home.Machine, Version = Home.Version };
+        // Turbo goes with a request only while agents can use this PC; the live view follows the person's choices.
+        _b.HandsOn = () => _hands.On;
+        _link.LiveOn = () => _b.Prefs.LiveView;
+        _link.LivePace = () => _b.Prefs.LiveEvery;
+        _link.LiveKeep = () => _b.Prefs.LiveKeep;
+        LiveFrames.Progress? live = null;
+        _link.Live.Shows = p => live = p;
+        _b.LiveNow = () => live;
+        _b.PrefsSaved += _link.Live.Poke;
         _link.Prepare = s =>
         {
             _frames.Watch(s.Gate);
