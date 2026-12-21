@@ -80,7 +80,10 @@ dependencies = [
     "pypdfium2>=4,<5.1; sys_platform == 'darwin'",
     "rapidocr>=3.4; platform_machine != 'armv7l' and platform_machine != 'armv6l' and (sys_platform != 'win32' or platform_machine != 'ARM64')",
     "onnxruntime>=1.17; sys_platform != 'darwin' and platform_machine != 'armv7l' and platform_machine != 'armv6l' and (sys_platform != 'win32' or platform_machine != 'ARM64')",
-    "onnxruntime>=1.17,<1.20; sys_platform == 'darwin'",
+    # ONNX Runtime before 1.20 has no wheels past Python 3.12: the cap holds
+    # for the Python the desktop app installs (3.11), not for a newer one.
+    "onnxruntime>=1.17,<1.20; sys_platform == 'darwin' and python_version < '3.13'",
+    "onnxruntime>=1.20; sys_platform == 'darwin' and python_version >= '3.13'",
     "opencv-python-headless>=4.5,<4.11; sys_platform == 'darwin'",
 ]
 
@@ -115,7 +118,11 @@ ocr = [
 cv = [
     # Deterministic local computer-vision ops (the `vision` tool). CPU-only,
     # headless (no GUI deps). OpenCV 5 has the rewritten DNN engine for Phase 2.
-    "opencv-python-headless>=5.0",
+    # Not on macOS: the core dependencies keep OpenCV below 4.11 there (the
+    # desktop app installs on macOS 12), and asking for 5 too made the whole
+    # lock unsolvable, so `uv sync` failed on every platform. Everything the
+    # `cv` tool calls (dnn and the face detector included) is in OpenCV 4.10 too.
+    "opencv-python-headless>=5.0; sys_platform != 'darwin'",
     "numpy>=1.24.0",
 ]
 payments = [
