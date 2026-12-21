@@ -4,8 +4,11 @@
 //                  --answers once,yes,none,…  what a stand-in answers to the questions, in order (then: no answer);
 //                  --off  the switch starts off;  --ask-app  the fixture has to be asked for, like any app;
 //                  --canvas  the fixture's drawn window (Captain canvas) opens with it;
-//                  --live <seconds>  live view on, a picture at that pace (0: as fast as they are described).
-//                  Prints a line of JSON per event; reads "on", "off", "let" and "quit" on stdin.
+//                  --live <seconds>  live view on, a picture at that pace (0: as fast as they are described);
+//                  --nobody  nobody is at the PC: its questions run out unanswered, unless "click:<answer>" comes;
+//                  --away  away mode starts on.
+//                  Prints a line of JSON per event; reads "on", "off", "let", "away", "back", "click:<answer>" and
+//                  "quit" on stdin.
 //   --selftest-hands  every act and rule, run here against the fixture, with a stand-in for the person and a
 //                  clipboard of its own. Prints a line per check and a summary; exits 1 when one fails.
 //                  --only page,speed,live,canvas,pad,files,link  runs only those parts (W3's and W4's), for a quicker look.
@@ -110,7 +113,10 @@ static class HandsCli
         var answers = (Program.Arg(args, "--answers") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(a => a == "none" ? null : a);
         var asker = new ScriptAsker(answers);
-        using var link = new HandsLink(store, () => asker) { Machine = Home.Machine, Version = Home.Version };
+        // --nobody: nobody is at the PC; its questions run out unanswered (away mode's checks).
+        var nobody = new WaitAsker();
+        IAsker atPc = args.Contains("--nobody") ? nobody : asker;
+        using var link = new HandsLink(store, () => atPc) { Machine = Home.Machine, Version = Home.Version, KeepsAwake = false };
         if (!args.Contains("--ask-app") && Apps.Of(fx.Pid) is { } app) link.PreAllowed = new HashSet<string> { app.Key };
         // Live view on, at this pace (seconds; 0: as fast as they are described).
         if (Program.Arg(args, "--live") is { } pace && double.TryParse(pace, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var every))
@@ -121,6 +127,7 @@ static class HandsCli
         InputWatch.Enable(true);
         link.Configure(deck, token);
         store.On = !args.Contains("--off");
+        if (args.Contains("--away")) store.SetAway(true);
         Out(new Dictionary<string, object> { ["event"] = "started", ["fixture"] = fx.App, ["state"] = fx.StatePath, ["files"] = store.FilesPath });
 
         using var quit = new CancellationTokenSource();
@@ -129,11 +136,12 @@ static class HandsCli
             var last = "";
             while (!quit.IsCancellationRequested)
             {
-                var asked = asker.Asked.Select(a => a.Title).ToList();
+                var asked = asker.Asked.Concat(nobody.Asked).Select(a => a.Title).ToList();
                 var stopped = store.Stopped;
                 var record = store.Log.Select(l => l.Words).ToList();
                 var spent = link.Spent;
-                var now = $"{link.Words}|{asked.Count}|{string.Join(",", stopped)}|{record.Count}|{link.Live.Words}|{spent}";
+                var away = store.Away;
+                var now = $"{link.Words}|{asked.Count}|{string.Join(",", stopped)}|{record.Count}|{link.Live.Words}|{spent}|{away}";
                 if (now != last)
                 {
                     last = now;
@@ -141,6 +149,7 @@ static class HandsCli
                     {
                         ["event"] = "state", ["link"] = link.Words, ["connected"] = link.Connected, ["asked"] = asked,
                         ["stopped"] = stopped, ["record"] = record, ["live"] = link.Live.Words, ["deck_live"] = link.DeckLive,
+                        ["away"] = away, ["deck_away"] = link.DeckAway,
                         ["cost"] = new Dictionary<string, int> { ["walks"] = spent.Walks, ["walk_ms"] = spent.WalkMs, ["reused"] = spent.Reused },
                     });
                 }
@@ -155,7 +164,10 @@ static class HandsCli
                 case "on": store.On = true; break;
                 case "off": store.On = false; break;
                 case "let": store.LetAll(); break;
+                case "away": store.SetAway(true); break;
+                case "back": store.SetAway(false); break;
                 case "quit": goto done;
+                case var word when word.StartsWith("click:", StringComparison.Ordinal): nobody.Click(word[6..]); break;
             }
         }
         done:
@@ -606,7 +618,7 @@ sealed partial class HandsTest
         var (gRemote, sRemote) = Fresh("selftest-remote", allowed: false);
         gRemote.Remote = "the deck's chat";
         var remote = await sRemote.Run(R("look"));
-        Check("a task that didn't start at the PC: nothing is read (no away mode yet)", !Ok(remote) && Code(remote) == "away_off", Why(remote));
+        Check("a task that didn't start at the PC: nothing is read while away mode is off", !Ok(remote) && Code(remote) == "away_off", Why(remote));
         _store.AnyApp = false;
         var (_, s6) = Fresh("selftest-any2", allowed: false);
         _asker.Then((string?)null);

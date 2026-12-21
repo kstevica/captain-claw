@@ -178,10 +178,15 @@ PC_FILES = (
     "The Captain for Windows running on the person's PC is older and can't pass files: it has to be updated first. "
     "Tell them, and go on without the file."
 )
+AWAY_OFF_PC = (
+    "This turn came from {}, not from a chat the person is having at their computer, and away mode is off on "
+    "their PC: nothing there is read or worked for it. Only the person turns it on, at the PC (Captain for "
+    "Windows › Settings › Away mode). Tell them, and go on with what doesn't need the PC."
+)
 AWAY_PC = (
-    "This turn came from {}, not from a chat the person is having at their computer. Captain for Windows works "
-    "only for a chat the person is having at the PC: nothing there is read or worked for this turn. Tell them, "
-    "and go on with what doesn't need the PC."
+    "This turn came from {}, not from a chat the person is having at their computer. Their PC is used for such "
+    "a turn only in away mode, and the Captain for Windows running there is older and has none: it has to be "
+    "updated first. Tell them, and go on with what doesn't need the PC."
 )
 OTHERS_TURN_PC = (
     "The person's PC is only for their own agent's own work, and you are answering someone else right now. "
@@ -577,7 +582,7 @@ async def desk_ws(ws: WebSocket) -> None:
         return
     found = await _mac_token(str(first.get("token") or ""))
     if found is None:
-        await link.deny(ws, "This Mac isn't connected to Flight Deck.")
+        await link.deny(ws, "This computer isn't connected to Flight Deck.")
         return
     user, row = found
     prefix = "Desktop · "
@@ -854,7 +859,10 @@ async def act_for(owner: str, slug: str, body: ActBody) -> dict:
         return {"ok": False, "stopped": True, "code": "stopped", "error": STOPPED_PC if conn.pc else STOPPED, **pc}
     came_from = mac_away.remote_word(body.origin)
     if came_from and not conn.away:
-        words = AWAY_PC if conn.pc and not conn.knows_away else AWAY_OFF if conn.knows_away else AWAY_UNKNOWN
+        if conn.pc:
+            words = AWAY_OFF_PC if conn.knows_away else AWAY_PC
+        else:
+            words = AWAY_OFF if conn.knows_away else AWAY_UNKNOWN
         return {"ok": False, "refused": True, "code": "away_off", "error": words.format(came_from), **pc}
     if body.action in FILE_ACTS and not conn.knows_files:
         # Not sent at all: an app that never heard of files would be handed one it can't take.

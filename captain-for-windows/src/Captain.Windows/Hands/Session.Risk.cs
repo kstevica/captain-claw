@@ -21,7 +21,7 @@ public sealed partial class Session
         // First the rules that need no question: not the deck's pages, not while the person has the window.
         Enter(t, win, use);
         await BringForward(t, win);            // what they are asked about is what they see
-        await Gate.Yes(what, why, t.Name);
+        await Gate.Yes(what, why, t.Name, t.Key, $"{(long)win:x} {Native.WindowTitle(win)}", onlyHere: NeverList.Terminals.Contains(t.Exe));
     }
 
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);

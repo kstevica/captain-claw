@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT))
 import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
-from fastapi import FastAPI, Request, Response  # noqa: E402
+from fastapi import APIRouter, FastAPI, Request, Response  # noqa: E402
 from websockets.asyncio.server import serve as ws_serve  # noqa: E402
 
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
@@ -183,9 +183,12 @@ async def main(binary: str) -> int:
     os.environ["SONIOX_TTS_URL"] = f"http://127.0.0.1:{speech_port}/tts"
     deck_app = FastAPI()
     deck_app.include_router(mv.router)
-    old_app = FastAPI()     # a deck from before the streamed voice
-    old_app.include_router(mv.router)
-    old_app.router.routes = [r for r in old_app.router.routes if not str(getattr(r, "path", "")).endswith(("/stream", "/listen/ws"))]
+    # A deck from before the streamed voice and the ear. (A copy of the router without those routes: FastAPI may
+    # include a router as one lazy entry, so taking routes out of the app afterwards can take out nothing.)
+    before = APIRouter()
+    before.routes.extend(r for r in mv.router.routes if not str(getattr(r, "path", "")).endswith(("/stream", "/listen/ws")))
+    old_app = FastAPI()
+    old_app.include_router(before)
     servers = [await serve(speech, speech_port), await serve(deck_app, deck_port), await serve(old_app, old_port)]
     deck, old_deck = f"http://127.0.0.1:{deck_port}", f"http://127.0.0.1:{old_port}"
 

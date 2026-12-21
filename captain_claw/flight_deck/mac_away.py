@@ -1,4 +1,4 @@
-"""Away mode: the Mac's questions reach the person where they are.
+"""Away mode: the Mac's (and the PC's) questions reach the person where they are.
 
 At the Mac, a question ("Let Scout use Mail?", "Scout wants to press Send")
 is a window that only a click of the real mouse answers. With away mode on —
@@ -28,6 +28,10 @@ dropped there. Here the same is checked on the way:
 A turn that didn't start in a chat at a computer — a chat app, the phone app,
 a schedule, another agent — uses the Mac only while away mode is on
 (:func:`remote_word`).
+
+Captain for Windows has the same away mode, over the same socket: what the
+person reads names the computer the question came from ("Your PC (…)",
+"said at the PC"), from what its app said in its hello.
 """
 from __future__ import annotations
 
@@ -75,9 +79,14 @@ _REMOTE: dict[str, str] = {
 _HERE = frozenset({"", "web", "line", "browser"})
 
 _NOTE = {
-    "app": "From here you can allow it for this task only. “Always” and “Never” are said at the Mac.",
+    "app": "From here you can allow it for this task only. “Always” and “Never” are said at the {}.",
     "yes": "From here you can allow this one step, once.",
 }
+
+
+def _word(conn: Any) -> str:
+    """The computer a question came from, in a sentence: "PC" for Captain for Windows, else "Mac"."""
+    return "PC" if str(getattr(conn, "os", "") or "") == "windows" else "Mac"
 
 
 def remote_word(origin: str) -> str:
@@ -195,7 +204,8 @@ async def _carry(away: _Away, detail: str, keep: float) -> None:
             from captain_claw.flight_deck.agent_names import display_name
 
             name = await display_name(away.slug, away.owner) or away.slug
-        mac = _line(getattr(away.conn, "mac", ""), 80) or "Mac"
+        word = _word(away.conn)
+        mac = _line(getattr(away.conn, "mac", ""), 80) or word
         pages = _pages_can_tell_the_person()
         sent = False
         if _telegram_ready(away.owner):
@@ -211,7 +221,7 @@ async def _carry(away: _Away, detail: str, keep: float) -> None:
             return
         questions = person_asks.check_questions({
             "id": "answer", "question": away.title, "choices": [words for _id, words in ANSWERS[away.kind]],
-            "help": (detail + " " if detail else "") + _NOTE[away.kind]})
+            "help": (detail + " " if detail else "") + _NOTE[away.kind].format(word)})
         # The buttons are the phone's ring for it: the Line doesn't send a plain message as well
         # (to Telegram or to WhatsApp). Away mode is the person's own word that they want these
         # on their phone, so quiet hours don't hold them back.
@@ -220,9 +230,9 @@ async def _carry(away: _Away, detail: str, keep: float) -> None:
         token = line.phones_done.set(True) if sent else None
         try:
             away.ask = await person_asks.open_ask(
-                away.owner, source="agent", title=f"Your Mac ({mac})", agent_name=name, questions=questions,
+                away.owner, source="agent", title=f"Your {word} ({mac})", agent_name=name, questions=questions,
                 wait_s=keep, ask_id=away.ask_id, page=pages, quiet=not pages,
-                ring=(away.title, f"Your Mac ({mac}) asks while you're away. Answer in Flight Deck, or at the Mac."),
+                ring=(away.title, f"Your {word} ({mac}) asks while you're away. Answer in Flight Deck, or at the {word}."),
                 detail={"kind": "mac_" + away.kind, "mac": mac})
         except person_asks.AskError as exc:
             log.info("A Mac's question wasn't put: %s", exc)
@@ -349,8 +359,9 @@ async def _telegram_send(away: _Away, detail: str, mac: str) -> bool:
     token = telegram_shared._state.token
     if not chat or not token:
         return False
+    word = _word(away.conn)
     text = (f"💻 {away.title}\n" + (f"{detail}\n" if detail else "")
-            + f"\nYour Mac ({mac}) asks while you're away. {_NOTE[away.kind]}")
+            + f"\nYour {word} ({mac}) asks while you're away. {_NOTE[away.kind].format(word)}")
     keys = [[{"text": words, "callback_data": f"{CALLBACK}:{away.ask_id}:{i}"}
              for i, (_id, words) in enumerate(ANSWERS[away.kind])]]
     data = await telegram_shared.call(token, "sendMessage", {
@@ -376,7 +387,7 @@ async def _telegram_close(away: _Away, answer: str) -> None:
         words = next((w for aid, w in ANSWERS[away.kind] if aid == answer), "")
         tail = f"You answered: {words}." if away.via == "Telegram" else f"Answered in Flight Deck: {words}."
     elif away.over == "answered_here":
-        tail = "Answered at the Mac."
+        tail = f"Answered at the {_word(away.conn)}."
     elif away.over and away.over != "expired":
         tail = "No longer asked."
     else:

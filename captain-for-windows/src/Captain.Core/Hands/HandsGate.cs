@@ -5,6 +5,7 @@
 //   · never, whatever the answers: password managers, Windows' own prompts and settings, this app's windows, the
 //     person's Flight Deck;
 //   · a yes before anything that can't be taken back (Risk.cs says which), never inside a batch;
+//   · a task that didn't start at the PC only in away mode, and its questions also on the person's phone (Away.cs);
 //   · the person's own input in the window pauses the agent;
 //   · Stop, which holds until the person lets the agent again.
 // The decisions are code in this app. No request can change them.
@@ -73,7 +74,7 @@ public sealed class HandsGate
     public List<string> Decks;
     public bool InBatch;
     /// Where this request's task came from when it didn't start at the PC ("Telegram", "a scheduled task"); null
-    /// for one that did. Such a task needs away mode, which this app doesn't have yet: it is refused.
+    /// for one that did. The deck says it for each request; such a task needs away mode.
     public string? Remote;
     /// Is the session locked (or a secure desktop up)? Nothing is read or worked then.
     public Func<bool> Locked = () => false;
@@ -122,8 +123,8 @@ public sealed class HandsGate
             throw new Fail("stopped", $"The person stopped {Who} on this PC. Only they can let it work here again (“Let it again”, in Captain for Windows' tray menu or Settings › Hands).");
         if (!Store.On)
             throw new Fail("switched_off", "Agents can't use this PC: the person hasn't switched it on (Captain for Windows › Settings › Hands › Agents can use this PC).");
-        if (Remote != null)
-            throw new Fail("away_off", $"This task came from {Remote}, not from the PC, and Captain for Windows has no away mode yet: nothing on the PC is read or worked for such a task. Tell the person, and go on with what doesn't need the PC.");
+        if (Remote != null && !Store.Away)
+            throw new Fail("away_off", $"This task came from {Remote}, not from the PC, and away mode is off there. Nothing on the PC is read or worked for it. The person turns it on at the PC: Captain for Windows › Settings › Away mode.");
         if (Locked())
             throw new Fail("locked", "This PC's screen is locked. Nothing on it is read or worked until the person unlocks it. Tell them, and go on with what doesn't need the PC.");
     }
@@ -154,7 +155,8 @@ public sealed class HandsGate
     }
 
     /// Does "any app without asking" let this app in? Only the app question is lifted, and only where the person is
-    /// there to see it: an app that runs commands always asks, and a "Never" stays never.
+    /// there to see it: a task that didn't start at the PC (away mode) still asks app by app, an app that runs
+    /// commands always asks, and a "Never" stays never.
     public bool AnyApp(WindowFacts app) => Store.AnyApp && Remote == null && !NeverList.RunsCommands(app);
 
     /// May its name and window titles be told? Without asking the person anything.
@@ -169,10 +171,22 @@ public sealed class HandsGate
         lock (Once) return Once.Contains(key) || AnyApp(app);
     }
 
+    /// What an agent is told when the question went to the person's phone and no answer came yet.
+    public static string AskedAway(string what) =>
+        $"Away mode is on: the person may not be at the PC. They have been asked {what}, on the PC and through their Flight Deck, and haven't answered yet. Nothing was done. Send this same step again, unchanged, as your next step on the PC: it waits for their answer, and uses it if it has come. Any other step that changes something on the PC or in their browser takes the question back. Don't ask them the same thing yourself.";
+
+    /// The same, for a step of a batch that earlier steps came before: those are done, and sending the batch again
+    /// would do them twice. The question is taken back; the step alone asks again.
+    public static string AskedInBatch(int done) =>
+        $"Away mode is on: the person was asked, on the PC and through their Flight Deck, and hasn't answered yet. The {(done == 1 ? "step" : $"{done} steps")} before this one {(done == 1 ? "was" : "were")} done: don't send {(done == 1 ? "it" : "them")} again. The question was taken back. Send this step by itself, not in a batch: it asks again and waits for their answer.";
+
+    bool WentOut => (Asker as AwayAsker)?.WentOut == true;
+
     /// Ask the person about an app, and keep what they said.
     public async Task Settle(NeedAnswer need)
     {
         var runs = NeverList.Terminals.Contains(need.Exe);
+        (Asker as AwayAsker)?.About(need.Name, need.Key, onlyHere: runs);
         var a = await Asker.Ask(new AskRequest("app", Agent, $"Let {Who} use {need.Name}?", AppDetail(need.Name, runs),
             new[] { new AskAnswer("never", "Never"), new AskAnswer("once", "Only now"), new AskAnswer("always", "Always") }, AskTimeout));
         General();
@@ -186,11 +200,15 @@ public sealed class HandsGate
                 lock (Once) Once.Add(need.Key);
                 Store.Note(Agent, need.Name, $"The person lets it use {need.Name}, only now.");
                 break;
+            case "not_now":
+                Store.Note(Agent, need.Name, "The person said not now.", refused: true);
+                throw new Fail("not_allowed", $"The person said not now: {Who} may not use {need.Name} for this.");
             case "never":
                 Store.Set(Agent, need.Key, need.Name, "never");
                 Store.Note(Agent, need.Name, $"The person doesn't let it use {need.Name}.", refused: true);
                 throw new Fail("not_allowed", $"The person doesn't let {Who} use {need.Name} on this PC.");
             default:
+                if (WentOut) throw new Fail("asked", AskedAway($"whether {Who} may use {need.Name}"));
                 throw new Fail("no_answer", $"The person hasn't answered whether {Who} may use {need.Name}. Nothing was read or done there.");
         }
     }
@@ -277,12 +295,16 @@ public sealed class HandsGate
 
     // ── A yes before what can't be taken back ──
 
-    /// Does "don't ask before steps" let this step go without the question? For a task started at the PC only, and
-    /// never for what is asked at the PC only (opening a file that runs).
+    /// Does "don't ask before steps" let this step go without the question? For a task started at the PC only (one
+    /// that came from elsewhere still asks, the person not being there to see it), and never for what is asked at the
+    /// PC only (opening a file that runs).
     public bool GoesUnasked(bool onlyHere) => Store.NoAsk && Remote == null && !onlyHere;
 
-    /// *what*: "press button “Send”"; *why*: "it says “send”". *always*: asked whatever is switched off.
-    public async Task Yes(string what, string why, string app, bool onlyHere = false, bool always = false)
+    /// *what*: "press button “Send”"; *why*: "it says “send”". *key* and *window* say where the step lands (a kept
+    /// answer from away is for that app and window only); *onlyHere*: a question that never leaves the PC, away mode
+    /// or not. *always*: asked whatever is switched off.
+    public async Task Yes(string what, string why, string app, string key = "", string window = "", bool onlyHere = false,
+        bool always = false)
     {
         if (!always && GoesUnasked(onlyHere))
         {
@@ -293,6 +315,7 @@ public sealed class HandsGate
         if (InBatch)
             throw new Fail("alone", $"To {what} in {app} needs the person's yes ({why}), and such a step is never inside a batch. Send it on its own.");
         Store.Note(Agent, app, $"Asked the person: may it {what}?");
+        (Asker as AwayAsker)?.About(app, key + "\n" + window, onlyHere || NeverList.Terminals.Contains(Path.GetFileName(key)));
         var a = await Asker.Ask(new AskRequest("yes", Agent, $"{Who} wants to {what} in {app}",
             $"It asks first because {why}, and that may not be something you can take back.",
             new[] { new AskAnswer("no", "Don't"), new AskAnswer("yes", "Allow this once") }, AskTimeout));
@@ -306,6 +329,7 @@ public sealed class HandsGate
                 Store.Note(Agent, app, "The person said no.", refused: true);
                 throw new Fail("refused", $"The person said no: {Who} may not {what} in {app}.");
             default:
+                if (WentOut) throw new Fail("asked", AskedAway($"whether {Who} may {what} in {app}"));
                 throw new Fail("no_answer", $"The person hasn't answered whether {Who} may {what} in {app}. It was not done.");
         }
     }

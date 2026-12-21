@@ -13,6 +13,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Captain.Core;
+using Captain.Core.Voice;
 using Captain.Windows;
 
 namespace CaptainForWindows;
@@ -48,6 +49,10 @@ sealed class Panel : Window
     readonly StackPanel _runButtons = new() { Orientation = Orientation.Horizontal };
     readonly Button _copyLog;
     readonly TextBlock _flash;
+
+    // The voice: the mic by Send and by the follow-up box, and a line for listening, speaking or why it didn't
+    readonly Button _mic, _mic2;
+    readonly TextBlock _voiceNote, _voiceNote2;
 
     string _sig = "";
     bool _allLines, _showSteps;
@@ -127,9 +132,17 @@ sealed class Panel : Window
         _keys.VerticalAlignment = VerticalAlignment.Center;
         _send = Theme.Btn("Send", () => _ = _b.Send(), "Primary");
         _send.IsDefault = false;
+        _mic = Mic();
+        _mic2 = Mic();
+        _voiceNote = Theme.T("", Size - 1, Theme.Sub);
+        _voiceNote.Margin = new Thickness(0, 6, 0, 0);
+        _voiceNote2 = Theme.T("", Size - 1, Theme.Sub);
+        _voiceNote2.Margin = new Thickness(0, 0, 0, 4);
         var bottom = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(_send, Dock.Right);
+        DockPanel.SetDock(_mic, Dock.Right);
         bottom.Children.Add(_send);
+        bottom.Children.Add(_mic);
         bottom.Children.Add(_keys);
         var card = new Border
         {
@@ -144,6 +157,8 @@ sealed class Panel : Window
         _compose.Children.Add(bottom);
         _compose.Children.Add(_error);
         _compose.Children.Add(_actions);
+        DockPanel.SetDock(_voiceNote, Dock.Bottom);
+        _compose.Children.Add(_voiceNote);
         _compose.Children.Add(new StackPanel { Children = { taskGrid } });
 
         // ── Run ──
@@ -166,7 +181,10 @@ sealed class Panel : Window
         _followSend.VerticalAlignment = VerticalAlignment.Bottom;
         var followRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
         DockPanel.SetDock(_followSend, Dock.Right);
+        DockPanel.SetDock(_mic2, Dock.Right);
+        _mic2.VerticalAlignment = VerticalAlignment.Bottom;
         followRow.Children.Add(_followSend);
+        followRow.Children.Add(_mic2);
         followRow.Children.Add(new Grid { Children = { _follow, _followHint } });
         _copyLog = Theme.Btn("Copy log", () => { _b.CopyLog(); Flashed(_copyLog!, "Log copied", "Copy log"); }, "Flat",
             "The whole run as text: what you asked, every step with its time, the answer");
@@ -175,7 +193,7 @@ sealed class Panel : Window
         buttons.Children.Add(_copyLog);
         buttons.Children.Add(_runButtons);
         _flash = Theme.T("", Size - 1, Theme.Warn);
-        var runBottom = new StackPanel { Children = { _flash, buttons, followRow } };
+        var runBottom = new StackPanel { Children = { _flash, buttons, _voiceNote2, followRow } };
         DockPanel.SetDock(_runTop, Dock.Top);
         DockPanel.SetDock(runBottom, Dock.Bottom);
         _runView.Children.Add(_runTop);
@@ -209,7 +227,48 @@ sealed class Panel : Window
         _tick.Tick += (_, _) => Tick();
         SourceInitialized += (_, _) => Chrome();
         _b.Changed += Render;
+        _b.Voice.Changed += RenderVoice;
+        _b.Speaker.Changed += RenderVoice;
         Render();
+    }
+
+    Button Mic()
+    {
+        var m = Theme.Btn(new TextBlock { Text = "\uE720", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = Size },
+            () => _b.ToggleVoice(), "Flat");
+        m.Margin = new Thickness(0, 0, 6, 0);
+        return m;
+    }
+
+    /// The mic and the voice's line, as often as the microphone's level changes.
+    void RenderVoice()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(RenderVoice); return; }
+        var b = _b;
+        var on = b.Prefs.VoiceMode != VoiceMode.Off;
+        foreach (var m in new[] { _mic, _mic2 })
+        {
+            m.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            m.Background = b.Voice.Listening ? Theme.AccentSoft : null;
+            m.ToolTip = b.Voice.Listening ? "Stop listening: what you said stays in the box" : "Say it: Captain listens, through Flight Deck";
+        }
+        var text = "";
+        Brush color = Theme.Sub;
+        if (b.Voice.Listening)
+        {
+            var lit = (int)Math.Round(b.Voice.Level * 5);
+            text = (b.Voice.Text.Length > 0 ? "Listening: " + b.Voice.Text : "Listening…") + "  " + new string('▮', lit) + new string('▯', 5 - lit);
+        }
+        else if (b.Voice.Busy) text = "Listening: the last words…";
+        else if (b.Voice.Problem is { } p) { text = p; color = Theme.Warn; }
+        else if (b.Speaker.Speaking) text = "Captain is speaking · Esc stops it";
+        else if (b.Speaker.Problem is { } sp) { text = sp; color = Theme.Warn; }
+        foreach (var n in new[] { _voiceNote, _voiceNote2 })
+        {
+            n.Text = text;
+            n.Foreground = color;
+            n.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     // ── Window chrome and placement ──
@@ -370,6 +429,7 @@ sealed class Panel : Window
         if (composing) RenderCompose(who);
         else RenderRun(who);
         _tick.IsEnabled = b.Phase == Phase.Running;
+        RenderVoice();
     }
 
     void RenderCompose(string who)
@@ -478,7 +538,9 @@ sealed class Panel : Window
         var b = _b;
         var run = b.Run;
         var c = b.Capture;
-        _runTop.Text = c == null ? "" : c.WindowTitle.Length > 0 && c.WindowTitle != c.AppName ? $"{c.AppName} — {c.WindowTitle}" : c.AppName;
+        // A recording's run has no app of its own: its name.
+        _runTop.Text = c == null ? "" : c.AppName.Length == 0 ? c.WindowTitle
+            : c.WindowTitle.Length > 0 && c.WindowTitle != c.AppName ? $"{c.AppName} — {c.WindowTitle}" : c.AppName;
         _followHint.Text = b.Phase == Phase.Running ? $"Add to it while {(who.Length > 0 ? who : "the agent")} works…" : "Ask a follow-up…";
         _followSend.ToolTip = b.Phase == Phase.Running ? "Tell the agent now: it reads this at its next step, without starting over" : "Send as the next message";
         if (_follow.Text != b.FollowUp) _follow.Text = b.FollowUp;

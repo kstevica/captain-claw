@@ -357,6 +357,10 @@ sealed class AskWindow : IAsker
     /// How many questions this one asked (Settings shows none of it; the checks count).
     public static int Asked;
 
+    /// A question is on the PC now (the voice may say it), and it went (answered, taken back or timed out).
+    public static Action<AskRequest>? Showing;
+    public static Action? Gone;
+
     public Task<string?> Ask(AskRequest r)
     {
         var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -367,6 +371,7 @@ sealed class AskWindow : IAsker
             _open = tcs;
             _w = Build(r, tcs);
             _w.Show();
+            Showing?.Invoke(r);
             var size = Overlay.Pixels(_w);
             Native.GetCursorPos(out var at);
             var work = Overlay.WorkArea(at.X, at.Y);
@@ -394,8 +399,10 @@ sealed class AskWindow : IAsker
     {
         _timer?.Stop();
         _timer = null;
+        var was = _w != null;
         _w?.Close();
         _w = null;
+        if (was) Gone?.Invoke();
         var t = _open;
         _open = null;
         t?.TrySetResult(answer);
@@ -486,4 +493,59 @@ sealed class ScriptAsker : IAsker
     }
 
     public void Cancel() { }
+}
+
+/// The person at the PC, for away mode's checks: answers when told to (a click), or never (the question runs out).
+sealed class WaitAsker : IAsker
+{
+    readonly object _lock = new();
+    readonly List<AskRequest> _asked = new();
+    TaskCompletionSource<string?>? _waiting;
+    public int Cancelled { get; private set; }
+
+    public List<AskRequest> Asked { get { lock (_lock) return _asked.ToList(); } }
+
+    public Task<string?> Ask(AskRequest r)
+    {
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int n;
+        lock (_lock)
+        {
+            _asked.Add(r);
+            n = _asked.Count;
+            _waiting?.TrySetResult(null);
+            _waiting = tcs;
+        }
+        _ = Task.Delay(TimeSpan.FromSeconds(r.Timeout)).ContinueWith(_ =>
+        {
+            lock (_lock) if (_asked.Count != n || _waiting != tcs) return;
+            Settle(tcs, null);
+        });
+        return tcs.Task;
+    }
+
+    /// The person clicks an answer at the PC.
+    public void Click(string answer)
+    {
+        TaskCompletionSource<string?>? t;
+        lock (_lock) t = _waiting;
+        if (t != null) Settle(t, answer);
+    }
+
+    public void Cancel()
+    {
+        TaskCompletionSource<string?>? t;
+        lock (_lock)
+        {
+            Cancelled++;
+            t = _waiting;
+        }
+        if (t != null) Settle(t, null);
+    }
+
+    void Settle(TaskCompletionSource<string?> t, string? answer)
+    {
+        lock (_lock) if (_waiting == t) _waiting = null;
+        t.TrySetResult(answer);
+    }
 }

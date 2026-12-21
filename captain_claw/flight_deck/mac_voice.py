@@ -78,9 +78,10 @@ HELLO_WAIT_S = 10.0
 _FRAME_MAX = 256 * 1024
 _LISTENING: dict[str, int] = {}
 
-NOT_A_MAC = "This Mac isn't connected to Flight Deck."
+# Said to a Mac or a PC alike (Captain for Windows uses these routes too).
+NOT_A_MAC = "This computer isn't connected to Flight Deck."
 TOO_OFTEN = "Too many lines to speak in a minute. Try again in a moment."
-TOO_MANY = "This Mac is asking to be listened to too often. Try again in a moment."
+TOO_MANY = "This computer is asking to be listened to too often. Try again in a moment."
 
 
 class SayBody(BaseModel):

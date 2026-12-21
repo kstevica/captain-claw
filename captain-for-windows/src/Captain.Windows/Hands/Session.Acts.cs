@@ -1244,7 +1244,7 @@ public sealed partial class Session
                 if (Gate.Remote != null) throw new Fail("never", $"Opening {file} runs it: for a task that didn't start at the PC that is never done.");
                 if (ext == ".exe") AdmitProgram(full, file);
                 // Asked at the PC only, like an app that runs commands.
-                await Gate.Yes($"open {file}", "opening that kind of file runs it", "File Explorer", onlyHere: true);
+                await Gate.Yes($"open {file}", "opening that kind of file runs it", "File Explorer", "explorer.exe", file, onlyHere: true);
             }
             else if (with != null) AdmitProgram(with.Id, with.Name);
             else AdmitProgram(isDir ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe") : OpenerOf(ext), "the app that opens it");

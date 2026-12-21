@@ -12,8 +12,15 @@
 //   --outline <target>, --survey <apps.json> [--launch], --hands-trial [--kinds forms,wpf,web], --ocr-trial
 //                                     the W0 probe (docs/captain-windows-w0.md)
 //   --hands-link -deckURL <address> [--answers once,yes,none] [--off] [--ask-app] [--files <folder>] [--canvas] [--live <s>]
-//                                     the hands' channel against a deck, on the fixture (HandsCli.cs)
+//                [--nobody] [--away]  the hands' channel against a deck, on the fixture (HandsCli.cs)
 //   --selftest-hands [--only <parts>] every act and rule, on the fixture (HandsCli.cs)
+//   --selftest-away [--verbose]       away mode's rules, with a stand-in person and deck (AwayCli.cs)
+//   --selftest-voice [--deck <address> --token <t> --expect deck|pc [--made-in <s>] [--hears]] [--verbose]
+//                                     the voice: what is said, whose words, the sound (at volume 0), listening (VoiceCli.cs)
+//   --selftest-record [--out <recording.json>] [--verbose]
+//                                     the recorder, on the fixture; --out writes a clean recording of it (RecordCli.cs)
+//   --say "<line>" [--pc] [--deck <address> --token <t>] [--volume <0..1>]
+//                                     says a line aloud, for a person's ears
 //   --about                           version
 // <target>: a program's name (notepad), pid:<n> or hwnd:<n>.
 
@@ -54,7 +61,7 @@ static class Program
         Console.OutputEncoding = System.Text.Encoding.UTF8;
     }
 
-    static readonly string[] Tools = { "--outline", "--survey", "--hands-trial", "--ocr-trial", "--about", "--read", "--select-text", "--close-tab", "--history-has", "--selftest", "--hands-link", "--selftest-hands", "--help" };
+    static readonly string[] Tools = { "--outline", "--survey", "--hands-trial", "--ocr-trial", "--about", "--read", "--select-text", "--close-tab", "--history-has", "--selftest", "--hands-link", "--selftest-hands", "--selftest-away", "--selftest-voice", "--selftest-record", "--say", "--help" };
 
     [STAThread]
     static int Main(string[] args)
@@ -65,6 +72,10 @@ static class Program
         {
             if (args.Contains("--hands-link")) return HandsCli.Link(args);
             if (args.Contains("--selftest-hands")) return HandsCli.Selftest(args);
+            if (args.Contains("--selftest-away")) return AwayCli.Selftest(args);
+            if (args.Contains("--selftest-voice")) return VoiceCli.Selftest(args);
+            if (args.Contains("--selftest-record")) return RecordCli.Selftest(args);
+            if (args.Contains("--say")) return VoiceCli.Say(args);
             if (args.Contains("--selftest")) return SelfTest.Run(args);
             if (args.Contains("--read")) return Debug.Read(args);
             if (args.Contains("--select-text")) return Debug.SelectText(args);
@@ -85,7 +96,7 @@ static class Program
             Print(new Dictionary<string, object> { ["error"] = e.Message });
             return 1;
         }
-        Console.WriteLine("Captain for Windows. Run it without flags for the tray app. Tools: --read, --select-text, --close-tab, --history-has, --selftest, --hands-link, --selftest-hands, " +
+        Console.WriteLine("Captain for Windows. Run it without flags for the tray app. Tools: --read, --select-text, --close-tab, --history-has, --selftest, --hands-link, --selftest-hands, --selftest-away, --selftest-voice, --selftest-record, --say, " +
                           "--outline, --survey, --hands-trial, --ocr-trial, --about (see Program.cs).");
         return 2;
     }
