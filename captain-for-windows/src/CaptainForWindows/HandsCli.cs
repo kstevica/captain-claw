@@ -6,6 +6,7 @@
 //                  Prints a line of JSON per event; reads "on", "off", "let" and "quit" on stdin.
 //   --selftest-hands  every act and rule, run here against the fixture, with a stand-in for the person and a
 //                  clipboard of its own. Prints a line per check and a summary; exits 1 when one fails.
+//                  --only canvas,pad,files,link  runs only those parts (W3's), for a quicker look.
 // The person's own switch, answers and clipboard are neither read nor changed.
 
 using System.Diagnostics;
@@ -101,6 +102,8 @@ static class HandsCli
         }
         using var fx = HandsFixture.Start();
         var store = new HandsStore(null) { Front = false };   // the test window stays behind: the person may be working
+        // Files pass through a folder of the check's own (--files), never the person's Downloads\Captain.
+        store.FilesFolder = Program.Arg(args, "--files") ?? Path.Combine(Path.GetTempPath(), $"captain-hands-link-{Environment.ProcessId}");
         var answers = (Program.Arg(args, "--answers") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(a => a == "none" ? null : a);
         var asker = new ScriptAsker(answers);
@@ -109,7 +112,7 @@ static class HandsCli
         InputWatch.Enable(true);
         link.Configure(deck, token);
         store.On = !args.Contains("--off");
-        Out(new Dictionary<string, object> { ["event"] = "started", ["fixture"] = fx.App, ["state"] = fx.StatePath });
+        Out(new Dictionary<string, object> { ["event"] = "started", ["fixture"] = fx.App, ["state"] = fx.StatePath, ["files"] = store.FilesPath });
 
         using var quit = new CancellationTokenSource();
         var printer = Task.Run(async () =>
@@ -174,7 +177,7 @@ static class HandsCli
             using var fx = HandsFixture.Start();
             Thread.Sleep(400);
             if (person != IntPtr.Zero && Native.Root(Native.GetForegroundWindow()) == fx.Hwnd) Native.SetForegroundWindow(person);
-            var t = new HandsTest(fx, ui!, person) { Out = Program.Arg(args, "--out") };
+            var t = new HandsTest(fx, ui!, person) { Out = Program.Arg(args, "--out"), Only = Program.Arg(args, "--only") };
             if (t.Out != null) Directory.CreateDirectory(t.Out);
             Task.Run(t.Run).GetAwaiter().GetResult();
             return t.Failed == 0 ? 0 : 1;
@@ -188,7 +191,7 @@ static class HandsCli
 }
 
 /// The self-test's checks. Each says what is true when it passes; a line "note" is what was seen, not judged.
-sealed class HandsTest
+sealed partial class HandsTest
 {
     const string Agent = "selftest";
     const string Other = "selftest-other";
@@ -213,6 +216,11 @@ sealed class HandsTest
 
     /// Where pictures of Captain's own windows go (--out), when asked for.
     public string? Out;
+
+    /// Only these parts (--only canvas,pad,files,link), when asked for.
+    public string? Only;
+
+    bool Wanted(string part) => Only == null || Only.Split(',', StringSplitOptions.TrimEntries).Contains(part);
 
     public HandsTest(HandsFixture fx, Dispatcher ui, IntPtr person)
     {
@@ -249,7 +257,7 @@ sealed class HandsTest
         if (allowed) lock (g.Once) g.Once.Add(_key);
         InputWatch.Add(g);
         _frames.Watch(g);
-        var s = new Session(g) { Board = _board, Travel = _pointer.Travel, PointerDone = _pointer.Done };
+        var s = new Session(g) { Board = _board, Travel = _pointer.Travel, PointerDone = _pointer.Done, PointerAt = _pointer.At };
         return (g, s);
     }
 
@@ -309,21 +317,28 @@ sealed class HandsTest
         (_g, _s) = Fresh();
         var personWindow = _person;
 
-        await Looking();
-        await Acting();
-        await EffectsWaitsBatches();
-        await Refs();
-        await TheSwitch();
-        await AppByApp();
-        await NeverWhatever();
-        await YesFirst();
-        await Keys();
-        await PersonsInput();
-        await Stop();
-        await Minimized();
-        await ThePointer();
-        await Questions();
-        Record();
+        if (Only == null)
+        {
+            await Looking();
+            await Acting();
+            await EffectsWaitsBatches();
+            await Refs();
+            await TheSwitch();
+            await AppByApp();
+            await NeverWhatever();
+            await YesFirst();
+            await Keys();
+            await PersonsInput();
+            await Stop();
+            await Minimized();
+            await ThePointer();
+            await Questions();
+        }
+        if (Wanted("link")) Fitted();
+        if (Wanted("files")) await Files();
+        if (Wanted("canvas")) await Canvas();
+        if (Wanted("pad")) await DragPad();
+        if (Only == null) Record();
 
         _frames.CloseAll();
         // The person's window back in front, if it was theirs.

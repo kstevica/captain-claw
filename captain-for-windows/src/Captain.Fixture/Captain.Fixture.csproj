@@ -9,6 +9,10 @@
     <AssemblyName>Captain.Fixture</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Touch as WM_POINTER messages, so a pinch made with a synthetic touch device reaches the canvas. -->
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.EnablePointerSupport" Value="true" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- WPF and WinForms share class names; each file says which it means. -->
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />

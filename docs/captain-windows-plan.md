@@ -122,11 +122,13 @@ All small. Each lands with its tests, in the phase named.
   machines there are. Without a name, the one heard from last is used, and a run stays on its first machine (as
   "a run stays on one Mac" already does). Done as: `on` on the deck's act; `machine` in the agent's tool (`tick`
   already takes `on`); "heard from last" is the computer the person last asked from.
-- **D4, Windows playbooks (W3).** A folder of their own, `captain_claw/instructions/windows_playbooks/`, keyed by
+- **D4, Windows playbooks (W3, done).** A folder of their own, `captain_claw/instructions/windows_playbooks/`, keyed by
   program file (`exe: WINWORD.EXE`) or app id. `mac_playbooks.for_app` takes the Windows id. Start with about 20
   much-used apps: Explorer, Office, Outlook (new and classic), Teams, Edge/Chrome, Notepad, VS Code, Slack,
-  Photos, Paint. Mac playbooks aren't reused as they are: menus, shortcuts and layouts differ.
-- **D5, insights (W3).** `learned` notes carry the OS beside the app.
+  Photos, Paint. Mac playbooks aren't reused as they are: menus, shortcuts and layouts differ. Done as: 21
+  playbooks; `for_app` takes `exe` and the computer's OS, and a PC's answer gets a PC's playbook only.
+- **D5, insights (W3, done).** `learned` notes carry the OS beside the app. Done as: "Word (on Windows): …", tagged
+  `pc-app-<app>` beside the Mac's `mac-app-<app>`; each computer's notes come back on that computer.
 - **D6, download and updates (W6).**
   - Routes and settings mirror the Mac app's: `/fd/clip/win-app.zip`, `win_app_info()`, `FD_WIN_APP_URL`,
     `WIN_APP_RELEASE_URL`, `win-v*` release tags.
@@ -277,6 +279,11 @@ Results: `captain-windows-w2.md`.
 
 **Done when** the canvas fixture is worked by ref, by name and by point, with the same refusals as on the Mac, and
 the drag-and-drop pad checks pass.
+
+**Status:** built. `--selftest-hands` passes 243 of 243: W2's 116, the canvas 74, the drag pad 26, and files and the
+link 27. `channel_check.py` passes 37 of 37, files through the deck among them. Drag and drop weren't tried in real apps yet, and the
+Office playbooks weren't checked against Office.
+Results: `captain-windows-w3.md`.
 
 ### W4: speed (Mac H6, turbo, live view)
 - A second look lists only what changed, and every answer carries `cost`.

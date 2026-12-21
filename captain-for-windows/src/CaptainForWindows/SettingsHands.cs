@@ -1,6 +1,7 @@
 // Settings › Hands: whether agents can use this PC, and how. The Mac's Hands settings, in the PC's words: the switch,
 // the window coming to the front, apps that run commands, any app without asking, no asking before steps that can't
-// be taken back (said twice), the answers kept, the agents stopped, and the record.
+// be taken back (said twice), files passed to and from this PC and the folder for them, the answers kept, the agents
+// stopped, and the record.
 
 using System.Windows;
 using System.Windows.Controls;
@@ -76,9 +77,39 @@ sealed partial class SettingsWindow
                     "For tasks you start at this PC. Apps that run commands are still asked for, and a Never stays never.",
                     s.AnyApp, v => s.AnyApp = v),
                 noAsk,
+                HandsCheck("Agents can pass files to and from this PC",
+                    "A file an agent hands over is saved in the folder below, marked as downloaded. A copy of a file from anywhere else is asked for each time. Keys, sign-ins, AppData and Windows' own files never leave.",
+                    s.Files, v => s.Files = v),
+                FilesFolderRow(s),
                 _handsLive,
             },
         };
+    }
+
+    /// The folder files are passed through, and a way to choose another.
+    FrameworkElement FilesFolderRow(HandsStore s)
+    {
+        var shown = Theme.T(s.FilesPath, S - 1, Theme.Sub, wrap: false);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(26, 4, 0, 0) };
+        row.Children.Add(shown);
+        row.Children.Add(Theme.Btn("Choose…", () =>
+        {
+            var pick = new Microsoft.Win32.OpenFolderDialog { Title = "The folder files are passed through", InitialDirectory = s.FilesPath };
+            if (pick.ShowDialog(this) != true) return;
+            if (FileRules.BadFolder(pick.FolderName, FileRules.Places.OfThisPc()) is { } why)
+            {
+                MessageBox.Show(this, why, "Captain", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            s.FilesFolder = pick.FolderName;
+            shown.Text = s.FilesPath;
+        }));
+        row.Children.Add(Theme.Btn("The usual one", () =>
+        {
+            s.FilesFolder = "";
+            shown.Text = s.FilesPath;
+        }));
+        return row;
     }
 
     void RenderHands(HandsParts h)

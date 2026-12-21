@@ -51,9 +51,12 @@ public sealed partial class Session
 {
     public const int MaxSteps = 10;
     /// Requests that change nothing.
-    public static readonly HashSet<string> Reads = new() { "apps", "look", "find", "wait" };
+    public static readonly HashSet<string> Reads = new() { "apps", "look", "find", "see", "wait", "shot" };
     /// Acts whose refusal or doing goes in the record.
-    public static readonly HashSet<string> ActNames = new() { "press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open", "clipboard" };
+    public static readonly HashSet<string> ActNames = new()
+    {
+        "press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "zoom", "drag", "drop", "show", "open", "clipboard", "get_file", "put_file",
+    };
     /// Refusals that are the person's rules, worth a line in the record whatever was asked.
     public static readonly HashSet<string> Ruled = new()
     {
@@ -255,10 +258,15 @@ public sealed partial class Session
         "wait" => Wait(req),
         "clipboard" => Task.FromResult(Clipboard(req)),
         "batch" => inBatch ? throw new Fail("bad_request", "A batch can't hold a batch.") : Batch(req),
-        "see" or "shot" or "zoom" or "drag" or "drop" or "get_file" or "put_file" => throw new Fail("bad_request",
-            $"“{action}” isn't on Captain for Windows yet (pictures, drag and drop and files come later). There are: apps, look, find, press, tick, set_text, type, keys, menu, select, scroll, show, open, wait, clipboard, batch."),
+        "see" => See(req),
+        "shot" => Shot(req),
+        "zoom" => Zoom(req),
+        "drag" => Drag(req),
+        "drop" => Drop(req),
+        "get_file" => GetFile(req),
+        "put_file" => Task.FromResult(PutFile(req)),
         _ => throw new Fail("bad_request",
-            $"No action “{action}”. There are: apps, look, find, press, tick, set_text, type, keys, menu, select, scroll, show, open, wait, clipboard, batch."),
+            $"No action “{action}”. There are: apps, look, find, see, shot, press, tick, set_text, type, keys, menu, select, scroll, zoom, drag, drop, show, open, wait, clipboard, get_file, put_file, batch."),
     };
 
     // ── Which app, which window, which element ──
@@ -739,8 +747,15 @@ public sealed partial class Session
             ? "\n1 part or row is off screen: find reads it, scroll brings it in."
             : $"\n{w.Deferred} parts or rows are off screen: find reads them, scroll brings them in.";
         if (w.HitDeadline) head += "\nStopped early: the window is very large.";
-        if (lines.Count == 0) head += "\nIts outline names nothing: the app draws this window itself, and Captain for Windows can't read pictures of windows yet.";
-        return new JsonObject { ["say"] = head, ["outline"] = string.Join("\n", lines), ["controls"] = controls, ["off_screen"] = w.Deferred };
+        // A window that shares little of what it shows: what a picture of it reads comes with the look.
+        var beyond = await SeenBeyond(t, win, w);
+        var shown = lines.ToList();
+        if (beyond.Note.Length > 0) shown.Add(beyond.Note);
+        shown.AddRange(beyond.Lines);
+        if (shown.Count == 0) head += "\nIts outline names nothing, and no text could be read from a picture of it: see reads it again, shot shows it.";
+        var outLook = new JsonObject { ["say"] = head, ["outline"] = string.Join("\n", shown), ["controls"] = controls, ["off_screen"] = w.Deferred, ["seen"] = beyond.Lines.Count };
+        if (_byPicture.Contains(win)) outLook["by_picture"] = true;
+        return outLook;
     }
 
     async Task<JsonObject> Find(JsonObject req)
@@ -770,6 +785,7 @@ public sealed partial class Session
             undrawn = 1;
         }
         var total = found.Count + undrawn;
+        if (total == 0 && !Apps.IsBrowser(t.Exe) && await FindInPicture(q, t, win, limit) is { } seen) return seen;
         var say = total == 0 ? $"Nothing in “{Title(win)}” matches “{q}”."
             : $"{total} found" + (found.Count > limit ? $", the first {limit} shown." : ".");
         if (w.HitDeadline) say += " The window is very large: not all of it was read.";
@@ -838,7 +854,7 @@ public sealed partial class Session
     /// Run an act and answer with what it changed: a moment for the app to settle, then the window is read again and
     /// compared.
     async Task<JsonObject> WithEffects(RunningApp t, IntPtr window, RefTable.Entry? target, Func<Task<Done>> body,
-        double quiet = 0.2, double most = 0.45, bool reportValue = true, Use use = Use.Act)
+        double quiet = 0.2, double most = 0.45, bool reportValue = true, Use use = Use.Act, Read? picture = null, (double X, double Y)? aim = null)
     {
         // The gate: not the deck's pages, not while the person is using the window. The frame goes on it.
         Enter(t, window, use);
@@ -867,6 +883,10 @@ public sealed partial class Session
         var before = TakeSnap(t);
         var valueBefore = target == null || target.Secret ? null : target.Type is Uia.Type.CheckBox or Uia.Type.RadioButton
             ? StateOf(target.Ui)?.ToString() : ValueOf(target.Ui);
+
+        // A window worked from its picture: pictured right before the act, to tell what the act changes in it.
+        Watched? watched = null;
+        if (window != IntPtr.Zero && (picture != null || _byPicture.Contains(window))) watched = await WatchPicture(window, picture);
 
         var done = await body();
         _baselines.Clear();
@@ -952,6 +972,20 @@ public sealed partial class Session
                         say.Add(now.Length <= 80 ? $"It now reads “{now.Replace("\r\n", "\n").Replace("\n", " ⏎ ")}”." : $"It now holds {now.Length} characters.");
                     }
                 }
+            }
+        }
+        if (watched != null && await PictureAfter(watched, t, window, aim) is { } seen)
+        {
+            say.Add(seen.Say);
+            changed.AddRange(seen.Lines);
+            outObj["by_picture"] = true;
+            outObj["picture_changed"] = seen.Changed;
+            if (seen.Image is { } image)
+            {
+                using (image) outObj["image"] = Convert.ToBase64String(Pictures.Images.Jpeg(image));
+                outObj["image_type"] = "image/jpeg";
+                if (seen.Box is { } box) outObj["image_box"] = new JsonArray(Captain.Core.Pictures.Geometry.GridBox(box, watched.W, watched.H).Select(v => (JsonNode)v).ToArray());
+                if (seen.Aim) outObj["image_kind"] = "aim";
             }
         }
         if (changed.Count > 0)
@@ -1168,6 +1202,37 @@ public sealed partial class Session
             // What the steps changed, all told: each window they worked is read once and compared with how it read
             // before the first of them.
             var changed = new List<string>();
+            // A step worked from a picture told what it changed there itself; the last picture of a change goes with the
+            // batch's answer (one close-up of where a click went only when that click was the last step).
+            for (var i = 0; i < results.Count; i++)
+            {
+                if (results[i] is not JsonObject sr) continue;
+                if (sr["by_picture"] != null)
+                {
+                    outObj["by_picture"] = true;
+                    if (sr["changed"] is JsonArray seenLines && seenLines.Count > 0)
+                    {
+                        changed.Add($"Step {i + 1}, in its picture:");
+                        changed.AddRange(seenLines.Select(x => x?.GetValue<string>() ?? ""));
+                        sr.Remove("changed");
+                    }
+                }
+                if (sr["image"] is JsonNode img)
+                {
+                    var aim = J.S(sr, "image_kind") == "aim";
+                    if (!aim || i == results.Count - 1)
+                    {
+                        outObj["image"] = img.DeepClone();
+                        outObj["image_type"] = sr["image_type"]?.DeepClone() ?? "image/jpeg";
+                        outObj.Remove("image_box");
+                        outObj.Remove("image_kind");
+                        if (sr["image_box"] is JsonNode box) outObj["image_box"] = box.DeepClone();
+                        if (aim) outObj["image_kind"] = "aim";
+                        outObj["image_step"] = i + 1;
+                    }
+                }
+                foreach (var key in new[] { "image", "image_type", "image_box", "image_kind" }) sr.Remove(key);
+            }
             var cut = false;
             var read = 0;
             var unread = 0;

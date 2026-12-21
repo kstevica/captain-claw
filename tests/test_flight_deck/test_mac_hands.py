@@ -709,6 +709,32 @@ async def test_a_pc_is_spoken_of_as_a_pc(deck):
     assert (await _act(c, "look", {}))["error"] == mh.NO_MACHINE
 
 
+async def test_a_pc_that_says_it_passes_files_is_sent_them(deck):
+    """W3: Captain for Windows says files in its hello; then get_file and put_file go to it, and the person's
+    pages speak of the PC."""
+    c = deck["client"]
+    data = base64.b64encode(b"the report").decode()
+
+    def answer(act):
+        if act["action"] == "get_file":
+            return {"ok": True, "content": "A copy of “plan.txt”.", "file": base64.b64encode(b"the plan").decode(),
+                    "file_name": "plan.txt", "data": {"way": "file"}}
+        return {"ok": True, "content": "Saved."}
+
+    hello = {"machine": "Desk PC", "os": "windows", "files": True}
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Desk PC"), answer=answer, hello=hello) as pc:
+        got = await _act(c, "get_file", {"path": "plan.txt"})
+        assert got["ok"] is True and got["os"] == "windows" and base64.b64decode(got["file"]) == b"the plan"
+        r = await c.post("/fd/mac-hands/agent/act", headers=_agent(),
+                         json={"action": "put_file", "args": {}, "wait": 5, "file": {"name": "report.pdf", "data": data}})
+        assert r.json()["ok"] is True and pc.acts[-1]["file"] == {"name": "report.pdf", "data": data}
+        did = [row["did"] for row in mh.activity("alice")["recent"]]
+        assert did[:2] == ["Saved a file on the PC", "Took a copy of a file from the PC"], did
+    assert mh.act_words("get_file", {"path": r"C:\Users\someone\Documents\pay.xlsx"}, pc=True) == (
+        "Taking a copy of a file from the PC", "Took a copy of a file from the PC")
+    assert mh.act_words("put_file", {}, pc=True) == ("Saving a file on the PC", "Saved a file on the PC")
+
+
 # ── a web page goes to Captain for Chrome ─────────────────────────────
 
 PAGE = "https://shop.example.com/orders?open=1"

@@ -116,6 +116,17 @@ public static class OutlineText
         if (!ok) msg["error"] = say.Length == 0 ? "The PC couldn't do that." : say;
         if (outObj["code"]?.GetValue<string>() is { } code) msg["code"] = code;
         if (outObj["record"]?.GetValue<string>() is { } record) msg["says"] = record;
+        // A picture, and a file, ride beside the words.
+        if (outObj["image"]?.GetValue<string>() is { Length: > 0 } image)
+        {
+            msg["image"] = image;
+            msg["image_type"] = outObj["image_type"]?.GetValue<string>() ?? "image/jpeg";
+        }
+        if (outObj["file"]?.GetValue<string>() is { } file)
+        {
+            msg["file"] = file;
+            msg["file_name"] = outObj["file_name"]?.GetValue<string>() ?? "file";
+        }
         msg["data"] = data;
         return msg;
     }

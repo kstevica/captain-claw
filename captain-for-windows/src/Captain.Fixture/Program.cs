@@ -33,7 +33,16 @@ public sealed class State
     {
         var tmp = _path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(_values));
-        File.Move(tmp, _path, true);
+        // The test may be reading the file just then: it is put in place again a moment later.
+        for (var i = 0; ; i++)
+        {
+            try
+            {
+                File.Move(tmp, _path, true);
+                return;
+            }
+            catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && i < 40) { Thread.Sleep(10); }
+        }
     }
 }
 

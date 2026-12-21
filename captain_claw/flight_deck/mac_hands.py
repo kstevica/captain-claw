@@ -175,7 +175,8 @@ STOPPED_PC = (
     "again”, in Captain for Windows' menu or Settings › Hands): ask them to, and don't try again until they say so."
 )
 PC_FILES = (
-    "Captain for Windows on the person's PC can't pass files yet. Tell them, and go on without the file."
+    "The Captain for Windows running on the person's PC is older and can't pass files: it has to be updated first. "
+    "Tell them, and go on without the file."
 )
 AWAY_PC = (
     "This turn came from {}, not from a chat the person is having at their computer. Captain for Windows works "
@@ -271,9 +272,10 @@ def _in(app: str) -> str:
     return f" in {app}" if app else ""
 
 
-def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
-    """``(doing, did)`` for one request."""
+def act_words(action: str, args: dict | None = None, pc: bool = False) -> tuple[str, str]:
+    """``(doing, did)`` for one request (*pc*: it goes to a PC, not a Mac)."""
     args = args if isinstance(args, dict) else {}
+    machine = "PC" if pc else "Mac"
     app = app_said(args)
     if action == "apps":
         if args.get("all"):
@@ -316,9 +318,9 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
     if action == "drop":
         return f"Dropping a file{_in(app)}", f"Dropped a file{_in(app)}"
     if action == "get_file":
-        return "Taking a copy of a file from the Mac", "Took a copy of a file from the Mac"
+        return f"Taking a copy of a file from the {machine}", f"Took a copy of a file from the {machine}"
     if action == "put_file":
-        return "Saving a file on the Mac", "Saved a file on the Mac"
+        return f"Saving a file on the {machine}", f"Saved a file on the {machine}"
     if action == "batch":
         steps = args.get("steps")
         n = len(steps) if isinstance(steps, list) else 0
@@ -890,7 +892,7 @@ async def act_for(owner: str, slug: str, body: ActBody) -> dict:
         _keep_web(owner, slug, url)
         answered, page = await _ask_mac(conn, owner, slug, name, body, _web_word(owner, slug), max(left, 5.0))
     if answered is None:
-        return {"ok": False, "code": "unreachable", "error": "Couldn't reach the Mac; the app may have just closed."}
+        return {"ok": False, "code": "unreachable", "error": f"Couldn't reach the {conn.word}; the app may have just closed."}
     if answered.get("code") == "use_browser":
         # Twice a page that isn't the one just asked about: the window is changing under the agent.
         return {"ok": False, "code": "look_again", "mac": conn.mac,
@@ -914,7 +916,7 @@ async def _ask_mac(conn: _Conn, owner: str, slug: str, name: str, body: ActBody,
     act = _Act(id="ma_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
                action=body.action, conn=conn, future=asyncio.get_running_loop().create_future(),
                app=app_said(body.args))
-    act.doing, act.did = act_words(body.action, body.args)
+    act.doing, act.did = act_words(body.action, body.args, conn.pc)
     _ACTS[act.id] = act
     message = {"type": "act", "id": act.id, "agent": {"slug": slug, "name": name},
                "action": body.action, "args": body.args, "wait": wait}

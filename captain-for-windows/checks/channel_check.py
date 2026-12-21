@@ -1,4 +1,4 @@
-"""The channel between Flight Deck and Captain for Windows, end to end (W2).
+"""The channel between Flight Deck and Captain for Windows, end to end (W2, and files in W3).
 
 Starts the deck's own routes for the hands (``mac_hands.py``) on a spare port, with a database, data folder and
 home of their own. Then starts the app against it (``--hands-link``: the real channel and the real gate, working
@@ -9,8 +9,9 @@ Each answer is checked against the fixture's own account of what happened to it.
 or changed: the app keeps nothing in this mode, only the fixture window is worked, and an app the person never
 answered for is refused before anything of it is read.
 
-Pictures, files, the live view and handing web pages to Captain for Chrome come in later phases: the deck refuses
-those for a PC before anything is sent, and this check checks that it does.
+Files pass through a folder of the check's own (``--files``): a file the agent puts there comes marked as from
+the internet, a copy of it goes back, and a key file is never taken. The live view and handing web pages to Captain
+for Chrome come in later phases.
 
     dotnet build captain-for-windows/CaptainForWindows.sln
     set PYTHONUTF8=1
@@ -37,6 +38,7 @@ EXE_DEFAULT = ROOT / "captain-for-windows/src/CaptainForWindows/bin/Debug/net10.
 
 # Nothing of the person's deck: its data, its keys and Captain's home are this check's own.
 TMP = Path(tempfile.mkdtemp(prefix="captain-w2-channel-"))
+FILES = TMP / "files"            # the PC's folder for files in this check
 for var in ("HOME", "USERPROFILE"):
     os.environ[var] = str(TMP / "home")
 (TMP / "home").mkdir()
@@ -92,7 +94,7 @@ class App:
         env = {**os.environ, "CAPTAIN_FOR_WINDOWS_TOKEN": self.token, "CAPTAIN_FOR_WINDOWS_NO_BROWSER": "1",
                "CAPTAIN_FOR_WINDOWS_HOME": str(TMP / "app-home")}
         self.proc = await asyncio.create_subprocess_exec(
-            self.binary, "--hands-link", "-deckURL", self.deck, "--answers", self.answers,
+            self.binary, "--hands-link", "-deckURL", self.deck, "--answers", self.answers, "--files", str(FILES),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
         self.reader = asyncio.create_task(self._read())
 
@@ -259,10 +261,11 @@ async def main(binary: str) -> int:
                                                                {"action": "press", "find": "Press me"}]})
             check("a batch of two presses is one round", batch.get("ok") and int(state().get("button") or 0) == n + 3,
                   batch.get("error", ""), batch["_ms"])
-            # What isn't on Windows yet is refused in words, and nothing is sent for it.
+            # A picture of the window (W3): it travels in the answer, and nothing of it is written on the PC.
             shot = await act("shot", {"app": fx})
-            check("a picture: not on Captain for Windows yet, said in words", shot.get("ok") is False and "Windows" in shot.get("error", ""),
-                  shot.get("error", "")[:200])
+            check("a picture of the window comes back in the answer", shot.get("ok") is True
+                  and len(shot.get("image") or "") > 1000 and shot.get("image_type") == "image/jpeg",
+                  (shot.get("error") or shot.get("content") or "")[:200])
 
             # The person's rules hold through the channel.
             asked = len(pc.last().get("asked", []))
@@ -295,12 +298,32 @@ async def main(binary: str) -> int:
             check("what was typed is nowhere in it, nor in the PC's own record",
                   typed_text not in text and typed_text not in json.dumps(pc.last().get("record", []), ensure_ascii=False))
 
-        # Refused by the deck before anything reaches the PC: files, and a task that didn't start at the PC.
+        # Files (W3): the PC said so in its hello, so they go to it, through its own folder.
         r = await client.post("/fd/mac-hands/agent/act", headers=agent,
-                              json={"action": "put_file", "args": {}, "wait": 10, "file": {"name": "a.txt", "data": "aGVsbG8="}})
+                              json={"action": "put_file", "args": {}, "wait": 10,
+                                    "file": {"name": "../notes:1.txt", "data": "aGVsbG8="}})
         put = r.json() if r.status_code == 200 else {"ok": False, "error": r.text[:200]}
-        check("files: refused by the deck in the PC's words", put.get("ok") is False and "Windows" in put.get("error", "")
-              and "Mac" not in put.get("error", ""), put.get("error", "")[:200])
+        saved = FILES / "notes1.txt"
+        mark = ""
+        try:
+            mark = Path(str(saved) + ":Zone.Identifier").read_text(encoding="utf-8")
+        except OSError:
+            pass
+        check("put_file: saved in the PC's folder for files, under a safe name, marked as from the internet",
+              put.get("ok") is True and saved.is_file() and saved.read_bytes() == b"hello" and "ZoneId=3" in mark
+              and "Mac" not in put.get("content", ""), json.dumps(put)[:300])
+        asked = len(pc.last().get("asked", []))
+        got = await act("get_file", {"path": "notes1.txt"})
+        check("get_file: a copy of what is in that folder, without a question",
+              got.get("ok") is True and got.get("file") == "aGVsbG8=" and got.get("file_name") == "notes1.txt"
+              and len(pc.last().get("asked", [])) == asked, json.dumps({k: v for k, v in got.items() if k != "file"})[:300])
+        key = await act("get_file", {"path": str(TMP / ".ssh" / "id_ed25519")})
+        check("get_file: a key file is never taken, whatever is asked", key.get("ok") is False and key.get("code") == "never",
+              json.dumps(key)[:300])
+        acts = (await client.get("/fd/mac-hands/activity", headers=person)).json().get("recent", [])
+        check("the person's pages speak of the PC for files",
+              any(row.get("did") == "Saved a file on the PC" for row in acts)
+              and any(row.get("did") == "Took a copy of a file from the PC" for row in acts), json.dumps(acts)[:300])
         away = await act("look", {"app": fx}, origin="telegram")
         check("a task that didn't start at the PC: refused in the PC's words", away.get("ok") is False and "Windows" in away.get("error", "")
               and "Mac" not in away.get("error", ""), away.get("error", "")[:200])

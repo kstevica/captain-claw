@@ -534,10 +534,12 @@ class _Work:
 
     def _book(self, data: dict[str, Any]) -> str:
         extra = data.get("data") if isinstance(data.get("data"), dict) else {}
-        book = mac_playbooks.for_app(bundle=str(extra.get("in_bundle") or ""), name=str(extra.get("in_app") or ""))
-        if book is None or book.slug in self.books:
+        os_name = str(data.get("os") or self.os or "mac")
+        book = mac_playbooks.for_app(bundle=str(extra.get("in_bundle") or ""), name=str(extra.get("in_app") or ""),
+                                     exe=str(extra.get("in_exe") or ""), os_name=os_name)
+        if book is None or book.key in self.books:
             return ""
-        self.books.add(book.slug)
+        self.books.add(book.key)
         return f"\n\nHow {book.name} is worked (hints; the window is right when they differ):\n{book.text}"
 
     def _window(self, data: dict[str, Any]) -> str:

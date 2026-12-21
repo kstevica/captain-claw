@@ -19,6 +19,8 @@ public sealed class HandsStore
         public bool AnyApp { get; set; }
         public bool NoAsk { get; set; }
         public bool Front { get; set; } = true;
+        public bool Files { get; set; } = true;
+        public string FilesFolder { get; set; } = "";
         public Dictionary<string, Dictionary<string, string>> Answers { get; set; } = new();
         public Dictionary<string, string> Names { get; set; } = new();
         public List<string> Stopped { get; set; } = new();
@@ -98,6 +100,14 @@ public sealed class HandsStore
     public bool NoAsk { get => Read(s => s.NoAsk); set => Write(s => s.NoAsk = value); }
     /// The window an agent works in comes to the front. On unless the person turns it off.
     public bool Front { get => Read(s => s.Front); set => Write(s => s.Front = value); }
+    /// Agents may pass files to and from this PC (on unless the person turns it off).
+    public bool Files { get => Read(s => s.Files); set => Write(s => s.Files = value); }
+    /// The folder files are passed through (empty: Downloads\Captain).
+    public string FilesFolder { get => Read(s => s.FilesFolder); set => Write(s => s.FilesFolder = value ?? ""); }
+
+    /// The folder files are passed through, as a full path.
+    public string FilesPath => FilesFolder.Trim().Length > 0 ? Path.GetFullPath(Environment.ExpandEnvironmentVariables(FilesFolder.Trim()))
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), FileRules.UsualFolder);
 
     // ── Answers, app by app ──
 
