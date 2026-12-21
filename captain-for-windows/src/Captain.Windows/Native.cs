@@ -74,6 +74,19 @@ public static partial class Native
 
     public static uint Pid(IntPtr hwnd) { GetWindowThreadProcessId(hwnd, out var pid); return pid; }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+
+    public static string WindowTitle(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(GetWindowTextLength(hwnd) + 1);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        // Edge puts a zero-width space in its name ("Microsoft\u200b Edge"); no title needs one.
+        return new string(sb.ToString().Where(ch => ch is not ('\u200B' or '\u200C' or '\u200D' or '\u200E' or '\u200F' or '\u2060' or '\uFEFF')).ToArray());
+    }
+
+    /// The top-level window *hwnd* belongs to.
+    public static IntPtr Root(IntPtr hwnd) => GetAncestor(hwnd, 2 /* GA_ROOT */);
+
     /// Hidden by the shell (another virtual desktop, a suspended Store app): visible to Win32, not on screen.
     public static bool Cloaked(IntPtr hwnd) => DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, out var v, 4) == 0 && v != 0;
 
@@ -98,6 +111,35 @@ public static partial class Native
         var list = new List<IntPtr>();
         EnumChildWindows(parent, (h, _) => { list.Add(h); return true; }, IntPtr.Zero);
         return list;
+    }
+
+    /// Brings *hwnd* to the front: joins the front window's input queue for a moment, which lifts Windows' rule
+    /// on who may take the front (W0: the way that worked). True when it is in front.
+    public static bool TakeFront(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        var fg = GetForegroundWindow();
+        if (fg == hwnd) return true;
+        var fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
+        var me = GetCurrentThreadId();
+        var attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        try
+        {
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally { if (attached) AttachThreadInput(me, fgThread, false); }
+        return GetForegroundWindow() == hwnd;
+    }
+
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+
+    /// Lets go of a key the person still holds, as far as the front app can tell (it sees the key go up).
+    public static void KeyUp(ushort vk)
+    {
+        Send(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = KEYEVENTF_KEYUP, dwExtraInfo = OwnInputTag } } });
     }
 
     public static IntPtr MakeLParam(int lo, int hi) => (IntPtr)((hi << 16) | (lo & 0xFFFF));

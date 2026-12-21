@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- No UI and no Windows calls: the deck's messages, what the agent reads (screen.md), the rules. Unit-tested. -->
+  <PropertyGroup>
+    <RootNamespace>Captain.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Captain.Core.Tests" />
+  </ItemGroup>
+</Project>

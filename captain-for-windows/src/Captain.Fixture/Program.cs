@@ -1,8 +1,9 @@
-// Captain.Fixture --kind forms|wpf --state <file> [--x <px> --y <px>]
+// Captain.Fixture --kind forms|wpf|closed --state <file> [--x <px> --y <px>]
 // A window of known controls that writes down what happened to it, after every change, as JSON in <file>.
 // forms: classic Win32 controls (WinForms wraps them) and a real Win32 menu bar, as older Windows apps have.
 // wpf:   the same controls in WPF.
-// Both show without taking focus, so starting one never pulls the person's window from them.
+// closed: an app that doesn't share its text (drawn words, a selection Ctrl+C copies), for the ask's fallbacks.
+// Each shows without taking focus, so starting one never pulls the person's window from them.
 
 using System.IO;
 using System.Text.Json;
@@ -47,10 +48,10 @@ static class Program
         var x = int.TryParse(Arg(args, "--x"), out var px) ? px : 80;
         var y = int.TryParse(Arg(args, "--y"), out var py) ? py : 80;
         var state = new State(path);
-        if (kind == "wpf")
+        if (kind is "wpf" or "closed")
         {
             var app = new System.Windows.Application();
-            app.Run(new WpfFixture(state, x, y));
+            app.Run(kind == "wpf" ? new WpfFixture(state, x, y) : new ClosedFixture(state, x, y));
         }
         else
         {

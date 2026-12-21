@@ -1,14 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Captain for Windows. In W0 it is only the probe (no window of its own yet): run it with a flag.
-       From W1 it becomes the tray app (WinExe), and the probe flags stay for debug builds only. -->
+  <!-- Captain for Windows: the tray app (W1, the ask). Run without flags it sits in the tray; hold right Ctrl (or
+       click the icon) to ask about what's on screen. The W0 probe's flags still work and print to the console. -->
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <RootNamespace>CaptainForWindows</RootNamespace>
     <AssemblyName>CaptainForWindows</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <!-- WPF and Windows Forms in one project: their names collide, so neither is imported everywhere. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <!-- … and WPF leaves System.IO out of the implicit usings. -->
+    <Using Include="System.IO" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Captain.Core\Captain.Core.csproj" />
     <ProjectReference Include="..\Captain.Windows\Captain.Windows.csproj" />
   </ItemGroup>
 </Project>

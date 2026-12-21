@@ -83,6 +83,7 @@ TOKEN_NAME_PREFIX = "Browser · "     # a browser's personal access token is nam
 DESKTOP_TOKEN_PREFIX = "Desktop · "  # … and a desktop app's (Captain for Mac)
 TOKEN_PREFIXES = {"browser": TOKEN_NAME_PREFIX, "desktop": DESKTOP_TOKEN_PREFIX}
 SCREEN_SOURCE = "browser:mac"        # the turn's source: the Captain-for family, on a Mac
+SCREEN_SOURCES = {"mac": SCREEN_SOURCE, "windows": "browser:windows"}   # … by the computer's OS (Captain for Windows)
 PAIR_TTL_S = 600.0                   # a pairing waits this long for its approval
 PAIR_POLL_S = 2                      # how often the extension asks
 MAX_PENDING_PAIRS = 200
@@ -469,6 +470,18 @@ def pair_kind(text: Any) -> str:
     return "desktop" if str(text or "").strip().lower() == "desktop" else "browser"
 
 
+def desktop_os(text: Any) -> str:
+    """The desktop app's OS as it says it: "mac" / "windows", else ""."""
+    word = str(text or "").strip().lower()
+    return word if word in SCREEN_SOURCES else ""
+
+
+def screen_source(meta: dict) -> str:
+    """A screen request's turn source, by the OS of the app that sent it. An app that doesn't say is a Mac's
+    (Captain for Mac said nothing before Captain for Windows came)."""
+    return SCREEN_SOURCES.get(desktop_os(meta.get("os")), SCREEN_SOURCE)
+
+
 def new_pair_code() -> str:
     """Six characters, read aloud easily: "KQ7-M2X"."""
     raw = "".join(secrets.choice(_PAIR_ALPHABET) for _ in range(6))
@@ -598,9 +611,9 @@ def _aloud_note(who: str) -> str:
 
 def compose_screen_turn(meta: dict, saved: dict, *, owner: str = "",
                         lenses: list[dict] | None = None) -> dict[str, Any]:
-    """The chat frame's words for what Captain for Mac sent from the screen.
+    """The chat frame's words for what Captain for Mac (or Windows) sent from the screen.
 
-    *meta*: what the app sent — action, note (typed or spoken), perspective,
+    *meta*: what the app sent — action, note (typed or spoken), perspective, os,
     ``screen`` {app, bundle, window, url, pointer{role, text}, text_from},
     browser (the app's label), captured_at, follow_up, ``aloud`` (the app will
     say the answer's beginning).
@@ -673,7 +686,8 @@ def compose_screen_turn(meta: dict, saved: dict, *, owner: str = "",
 
     when = one_line(meta.get("captured_at"), 40) or _now_iso()
     sender = browser_label(meta.get("browser"))
-    read = "from the screen image (OCR)" if str(screen.get("text_from") or "") == "ocr" else "through Accessibility"
+    read = ("from the screen image (OCR)" if str(screen.get("text_from") or "") == "ocr"
+            else "through UI Automation" if desktop_os(meta.get("os")) == "windows" else "through Accessibility")
     extra = ["screenshot.png (what was on screen)"] if saved.get("screenshot") else []
     notes = [
         f"Captured from {app} by {sender} ({when}). Folder {folder}: screen.md (the window's text, read {read}, "
@@ -839,7 +853,8 @@ class _Pair:
     browser: str
     ip: str
     user_agent: str
-    kind: str = "browser"     # browser (Captain for Chrome) | desktop (Captain for Mac)
+    kind: str = "browser"     # browser (Captain for Chrome) | desktop (Captain for Mac / Windows)
+    os: str = ""              # a desktop app's: mac | windows ("" = didn't say: a Mac)
     created: float = field(default_factory=time.monotonic)
     created_at: str = field(default_factory=_now_iso)
     status: str = "pending"   # pending | approved | denied
@@ -875,8 +890,9 @@ def _client_ip(request: Request) -> str:
 
 class PairStart(BaseModel):
     browser: str = ""
-    kind: str = "browser"   # "desktop": Captain for Mac
+    kind: str = "browser"   # "desktop": Captain for Mac or Windows
     page: str = ""          # a public agent's page (/a/<slug>): its visitor approves there
+    os: str = ""            # a desktop app's OS: "mac" / "windows"
 
 
 @router.post("/pair")
@@ -894,7 +910,8 @@ async def pair_start(request: Request, body: PairStart = Body(default=PairStart(
     kind = pair_kind(body.kind)
     page = page_path(body.page) if kind == "browser" else ""
     pair = _Pair(id=secrets.token_urlsafe(32), code=code, browser=browser_label(body.browser), ip=ip,
-                 user_agent=one_line(request.headers.get("user-agent"), 200), kind=kind, page=page)
+                 user_agent=one_line(request.headers.get("user-agent"), 200), kind=kind, page=page,
+                 os=desktop_os(body.os) if kind == "desktop" else "")
     _pairs[pair.id] = pair
     approve = f"{page}#connect-browser={code}" if page else f"/connect-browser#{code}"
     return {"pair_id": pair.id, "code": code, "approve_path": approve,
@@ -923,7 +940,8 @@ async def pair_info(code: str, request: Request, user: dict = Depends(get_curren
     pair = _pair_by_code(normalize_code(code))
     if pair is None or pair.status != "pending" or pair.page:   # a page's: approved on that page
         raise HTTPException(404, "That connection code has expired or was already used.")
-    return {"code": pair.code, "browser": pair.browser, "kind": pair.kind, "ip": pair.ip, "user_agent": pair.user_agent,
+    return {"code": pair.code, "browser": pair.browser, "kind": pair.kind, "os": pair.os, "ip": pair.ip,
+            "user_agent": pair.user_agent,
             "created_at": pair.created_at, "same_network": pair.ip == _client_ip(request),
             "expires_in": max(0, int(PAIR_TTL_S - (time.monotonic() - pair.created)))}
 
@@ -944,13 +962,15 @@ async def pair_approve(body: PairDecision, user: dict = Depends(get_current_user
         return {"ok": True, "status": "denied"}
     db = get_db()
     raw = new_pat()
-    await db.create_pat(str(user["id"]), hash_token(raw), (TOKEN_PREFIXES[pair.kind] + pair.browser)[:80])
+    token_id = await db.create_pat(str(user["id"]), hash_token(raw), (TOKEN_PREFIXES[pair.kind] + pair.browser)[:80])
+    note_os(str(token_id or ""), pair.os)
     pair.token = raw
     pair.user = {"name": str(user.get("display_name") or user.get("email") or ""), "email": str(user.get("email") or "")}
     pair.status = "approved"
     try:
         await db.log_usage(str(user["id"]), "browser_connected",
-                           json.dumps({"browser": pair.browser, "kind": pair.kind, "ip": pair.ip}))
+                           json.dumps({"browser": pair.browser, "kind": pair.kind, "ip": pair.ip,
+                                       **({"os": pair.os} if pair.os else {})}))
     except Exception:
         pass
     return {"ok": True, "status": "approved"}
@@ -958,8 +978,8 @@ async def pair_approve(body: PairDecision, user: dict = Depends(get_current_user
 
 @owner_router.get("")
 async def list_browsers(user: dict = Depends(get_current_user)):
-    """The person's connected browsers and Macs (their personal access tokens
-    named so), and whether this deck has Captain for Mac to hand out."""
+    """The person's connected browsers, Macs and PCs (their personal access
+    tokens named so), and whether this deck has Captain for Mac to hand out."""
     from captain_claw.flight_deck.browser_hands import connected_token_ids, live_connections
 
     rows = await get_db().list_pats(str(user["id"]))
@@ -978,7 +998,9 @@ async def list_browsers(user: dict = Depends(get_current_user)):
         if not kind:
             continue
         name = str(r.get("name") or "")[len(TOKEN_PREFIXES[kind]):]
-        row = {"id": r["id"], "kind": kind, "name": name or ("Mac" if kind == "desktop" else "Browser"),
+        os_name = token_os(str(r["id"])) if kind == "desktop" else ""
+        row = {"id": r["id"], "kind": kind,
+               "name": name or ({"mac": "Mac", "windows": "PC"}.get(os_name) or "Browser"),
                "created_at": r.get("created_at"), "last_used_at": r.get("last_used_at"),
                "agents_can_use": r["id"] in lent, "searches": searching.get(r["id"], []),
                "reads_pages": r["id"] in reading}
@@ -987,8 +1009,10 @@ async def list_browsers(user: dict = Depends(get_current_user)):
             row["version_state"] = version_state(row["version"], served)
         elif kind == "desktop":
             # Captain for Mac says its version when it connects (mac_hands) and when it asks who it is.
+            # Captain for Windows too; this deck has no Windows app to hand out yet, so it stands against nothing.
+            row["os"] = os_name
             row["version"] = str((seen.get(str(r["id"])) or {}).get("version") or "")
-            row["version_state"] = mac_app_state(row["version"], mac_app)
+            row["version_state"] = mac_app_state(row["version"], mac_app) if os_name == "mac" else ""
         out.append(row)
     from captain_claw.flight_deck.agent_names import display_name
     from captain_claw.flight_deck.browser_hands import agent_browser_rows
@@ -1136,9 +1160,10 @@ def _agents_for(user_id: str) -> list[dict]:
 
 
 @router.get("/me")
-async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_caller)):
+async def clip_me(request: Request, v: str = "", os: str = "", user: dict = Depends(get_clip_caller)):
     """Who the browser is connected as, their agents, and what it can ask.
     ``v`` is the extension's own version: kept, and answered with this deck's.
+    ``os``: a desktop app's OS ("mac" / "windows"), kept beside its version.
     A public page's visitor: that page's agent only (``visitor_browsers.me``)."""
     from captain_claw.flight_deck import server as srv
     from captain_claw.flight_deck.browser_fetch import fetch_mode
@@ -1149,17 +1174,22 @@ async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_c
         from captain_claw.flight_deck.visitor_browsers import hands_allowed, me
 
         return me(visitor, v, hands=await hands_allowed(visitor))
-    kind = ""
-    try:   # which browser or Mac said so; never a reason for this call to fail
+    kind, os_name = "", ""
+    try:   # which browser, Mac or PC said so; never a reason for this call to fail
         row = await get_db().get_pat_by_hash(hash_token(_bearer(request)))
         kind = token_kind(row.get("name")) if row else ""
         if v and kind in ("browser", "desktop"):
             note_version(str(row["id"]), v)
+        if kind == "desktop":
+            note_os(str(row["id"]), os)
+            os_name = token_os(str(row["id"]))
     except Exception:
         pass
     if kind == "desktop":
-        # Captain for Mac: ``v`` is the app's version, answered with the app this deck hands out.
-        mac_note, v = mac_app_note(v), ""
+        # Captain for Mac: ``v`` is the app's version, answered with the app this deck hands out. Captain for
+        # Windows: the deck has no Windows app to hand out yet. Either way ``v`` is never an extension's.
+        mac_note = mac_app_note(v) if os_name != "windows" else None
+        v = ""
     else:
         mac_note = None
 
@@ -1686,7 +1716,8 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
     ``table`` (repeated) and ``file`` (repeated; the part's filename is the
     file's name).
 
-    From Captain for Mac: ``meta.kind`` "screen", ``meta.screen`` {app,
+    From Captain for Mac and Captain for Windows: ``meta.kind`` "screen",
+    ``meta.os`` ("mac" / "windows"; none: a Mac), ``meta.screen`` {app,
     bundle, window, url, pointer, text_from} in place of ``page``, the parts
     ``screen`` (screen.md), ``selection`` and ``screenshot``; the actions are
     SCREEN_ACTIONS and the clip goes to screen-clips.
@@ -1813,7 +1844,8 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
         if is_screen:
             pointer = screen.get("pointer") if isinstance(screen.get("pointer"), dict) else {}
             record.update({
-                "kind": "screen", "site": "", "app": app_name, "bundle": one_line(screen.get("bundle"), 200),
+                "kind": "screen", "site": "", "os": desktop_os(meta.get("os")) or "mac",
+                "app": app_name, "bundle": one_line(screen.get("bundle"), 200),
                 "window": title, "text_from": one_line(screen.get("text_from"), 20),
                 "pointer": {k: one_line(v, 500) for k, v in pointer.items() if isinstance(v, (str, int, float))},
             })
@@ -1881,11 +1913,11 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
             where = _screen_clip(root / folder) if follow and not app_name else {"app": app_name, "window": title if title != app_name else ""}
             pointing = "" if follow else mac_turbo.pointing_at(screen.get("pointer"), _clip_text(root / folder / "selection.md"))
             run.aio = asyncio.create_task(_run_turbo(run, turn, host, port, auth, screenshot, browser_label(meta.get("browser")),
-                                                     note=note, pointing=pointing, **where,
+                                                     note=note, pointing=pointing, source=screen_source(meta), **where,
                                                      **_turbo_wants(meta["turbo"])))
     if run.aio is None:
         run.aio = asyncio.create_task(_run_clip(run, turn, host, port, auth, screenshot, browser_label(meta.get("browser")),
-                                                source=SCREEN_SOURCE if is_screen else "browser"))
+                                                source=screen_source(meta) if is_screen else "browser"))
     try:
         detail = {"agent": agent.get("slug"), "action": action, "files": len(saved["files"])}
         detail.update({"app": app_name} if is_screen else {"site": site_of(url)})
@@ -1928,7 +1960,8 @@ def _screen_clip(folder: Path) -> dict[str, str]:
 
 
 async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str, screenshot: bytes, browser: str, *,
-                     note: str, app: str, window: str, jev: bool, pointing: str = "", pictures: str = "off") -> None:
+                     note: str, app: str, window: str, jev: bool, pointing: str = "", pictures: str = "off",
+                     source: str = SCREEN_SOURCE) -> None:
     """A short request worked the quick way (mac_turbo.py); the full agent takes what isn't quick."""
     from captain_claw import mac_ledger
     from captain_claw.flight_deck import agent_idle, mac_turbo
@@ -1943,7 +1976,7 @@ async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
             await _count_lens_tokens(run.user_id, slug, tokens)
 
         out = await mac_turbo.run_clip(note, owner=run.user_id, slug=slug,
-                                       host=host, port=port, auth=auth, app=app, window=window, pointing=pointing, origin=SCREEN_SOURCE,
+                                       host=host, port=port, auth=auth, app=app, window=window, pointing=pointing, origin=source,
                                        jev=jev, pictures=pictures, emit=run.emit, count=count,
                                        added=lambda: bool(run.said))
     except asyncio.CancelledError:
@@ -1961,7 +1994,7 @@ async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
         return
     run.emit("status", f"Handing it to {run.agent.get('name')}")
     turn["context_notes"] = mac_turbo.notes_for_hand_over(turn["context_notes"], out)
-    await _run_clip(run, turn, host, port, auth, screenshot, browser, source=SCREEN_SOURCE)
+    await _run_clip(run, turn, host, port, auth, screenshot, browser, source=source)
     run.receipt = mac_turbo.whole_receipt(out, run.receipt)
 
 
@@ -2319,7 +2352,8 @@ _versions: dict[str, dict] | None = None
 
 
 def seen_versions() -> dict[str, dict]:
-    """Connected browser (its token's id) → ``{"version", "at"}`` as it last said."""
+    """Connected browser (its token's id) → ``{"version", "at"}`` as it last said; a desktop app's
+    also ``"os"``."""
     global _versions
     if _versions is None:
         try:
@@ -2350,8 +2384,26 @@ def note_version(token_id: str, version: Any) -> None:
     seen = seen_versions()
     if (seen.get(token_id) or {}).get("version") == version:
         return
-    seen[token_id] = {"version": version, "at": datetime.now(UTC).isoformat()}
+    seen[token_id] = {**(seen.get(token_id) or {}), "version": version, "at": datetime.now(UTC).isoformat()}
     _write_versions()
+
+
+def note_os(token_id: str, os_name: Any) -> None:
+    """A desktop app said which OS it runs on (when paired, asking who it is, saying hello). Kept beside its
+    version: the token's row has no place for it."""
+    os_name = desktop_os(os_name)
+    if not token_id or not os_name:
+        return
+    seen = seen_versions()
+    if (seen.get(token_id) or {}).get("os") == os_name:
+        return
+    seen[token_id] = {**(seen.get(token_id) or {}), "os": os_name}
+    _write_versions()
+
+
+def token_os(token_id: str) -> str:
+    """A desktop app's OS as it last said; one that never said is a Mac (Captain for Mac said nothing)."""
+    return desktop_os((seen_versions().get(token_id) or {}).get("os")) or "mac"
 
 
 def forget_version(token_id: str) -> None:

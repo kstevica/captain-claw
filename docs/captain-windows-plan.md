@@ -1,6 +1,7 @@
 # Captain for Windows: plan
 
-2026-12-21. W0 is measured: the results are in `captain-windows-w0.md`. Nothing of the app is built yet.
+2026-12-21. W0 is measured: the results are in `captain-windows-w0.md`. W1, the ask, is built and checked:
+`captain-windows-w1.md` (Notepad, Edge and Chrome; Word wasn't on the PC).
 
 **Goal:** a Windows PC does what Captain for Mac does on a Mac, with the same rules:
 
@@ -97,7 +98,7 @@ Read, in order:
 | 1 | Stack | **C# on .NET 10 + WPF**. It reaches every Windows API the app needs (UI Automation, SendInput, Windows.Graphics.Capture, Windows.Media.Ocr, Credential Manager) without glue. Rust with `windows-rs` is the alternative: smaller binary, more UI work. |
 | 2 | Lowest Windows version | Windows 11, plus Windows 10 22H2 where it costs little. x64 first, ARM64 after. |
 | 3 | The agents' tool name | Keep `mac`: insights, prompts and playbooks already use it. Describe it as "the person's computer (a Mac or a Windows PC)". The other option is renaming it (e.g. `desk`) and keeping `mac` as an alias. |
-| 4 | The ask key | Windows can't see **fn**. Default to holding Right Ctrl alone for 3 s. Offer the Copilot key, which sends Win+Shift+F23, on keyboards that have one. |
+| 4 | The ask key | Windows can't see **fn**. Default to holding Right Ctrl alone for 3 s. Offer the Copilot key, which sends Win+Shift+F23, on keyboards that have one. W1 has Right Ctrl, Right Shift or off; the Copilot key comes later. |
 | 5 | A person with a Mac and a PC | The agent can name the machine. Without a name, the one heard from last is used, and a run stays on the machine it started on ([D3](#deck-changes)). |
 | 6 | Signing | A code-signing certificate, or Microsoft's Trusted Signing service, before anyone but the owner gets a build ([W6](#w6-going-live-and-shipping)). |
 
@@ -107,10 +108,11 @@ Read, in order:
 
 All small. Each lands with its tests, in the phase named.
 
-- **D1, which OS (W1).** `hello` gains `os: "windows"` and `machine: <name>`. The deck reads
-  `machine or mac`, so older Mac apps still work. `_Conn` and the token row keep the OS, and `/fd/browsers` lists
-  it. The turn source becomes `browser:windows`, with "Captain for Windows" in `KIND_LABELS`. Asks still go to
-  `screen-clips`.
+- **D1, which OS (W1, done).** `hello` gains `os: "windows"` and `machine: <name>`. The deck reads
+  `machine or mac`, so older Mac apps still work. Pairing and `/me` carry `os` too. `_Conn` keeps the OS, and the
+  deck keeps it per token beside the version in `browser-versions.json` (the token table has no column for it);
+  `/fd/browsers` lists it. The turn source becomes `browser:windows`, with "Captain for Windows" in `KIND_LABELS`.
+  Asks still go to `screen-clips`.
 - **D2, the agent knows its machine (W2).** The tool's description and the first answer from a machine say which
   OS it runs and its key names. `copied` (`tools/mac.py`) and turbo's instructions (`mac_turbo.py`) hardcode
   `cmd+c` and `cmd+v`; they take the machine's own keys instead. The Windows app also accepts `cmd` as `ctrl`, and
@@ -243,6 +245,9 @@ or use FlaUI.
 **Done when** an ask from Notepad, Word and Edge reaches an agent with the right text and selection, and the panel
 follows the run to its answer.
 
+**Status:** built. Notepad, Edge and Chrome pass `checks/w1_ask_check.py`. Word isn't checked: it wasn't installed
+on the PC. Results: `captain-windows-w1.md`.
+
 ### W2: hands and the rules (Mac H1–H3)
 - The socket.
 - `look`, `find`, `press`, `tick`, `set_text`, `type`, `keys`, `select`, `scroll`, `show`, `open`, `clipboard`,
@@ -321,8 +326,9 @@ the deck offers its own build.
 - FlaUI or our own thin wrapper over UI Automation's COM interface: settled in W0, our own wrapper.
 - Windows' OCR is good enough for text of 11px and up, with small text scaled 2× first (W0). It doesn't read lone
   characters, so drawn keys need something else: a small local model, or picture logic without OCR. W3 decides.
-- How the ask reads a page in Chrome, whose pages didn't appear through UI Automation in W0: through Captain for
-  Chrome, or by turning on Chrome's accessibility. W1 decides.
+- How the ask reads a page in Chrome, whose pages didn't appear through UI Automation in W0: settled in W1. Once
+  Chrome is asked the way a screen reader asks (once per process), its pages come through UI Automation as Edge's
+  do. OCR is the fallback when a page doesn't come in time.
 - Speech to text when the deck has no voice: Windows' own, or none?
 - An installer or a zip?
 - ARM64 builds: from the start, or after x64 works?

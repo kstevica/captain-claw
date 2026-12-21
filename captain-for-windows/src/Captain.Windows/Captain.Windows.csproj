@@ -5,6 +5,9 @@
     <RootNamespace>Captain.Windows</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Captain.Core\Captain.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- UI Automation's COM interface as a type library import. FlaUI's UIA3 layer sits on the same package. -->
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
   </ItemGroup>

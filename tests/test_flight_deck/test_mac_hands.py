@@ -259,6 +259,21 @@ async def test_an_agents_request_runs_on_its_owners_mac_and_comes_back(deck):
     assert mh._ACTS == {}
 
 
+async def test_a_pc_says_its_machine_and_os_in_its_hello(deck):
+    c = deck["client"]
+    raw = await deck["pat"](name="Desktop · Captain for Windows on Desk PC")
+    async with FakeMac(deck["ws"], raw, hello={"machine": "Desk PC", "os": "windows", "version": "0.1.0"}) as pc:
+        assert pc.welcome["type"] == "welcome" and pc.welcome["app"] == {}
+        status = (await c.get("/fd/mac-hands/agent/status", headers=_agent())).json()
+        assert status["macs"][0]["mac"] == "Desk PC" and status["macs"][0]["os"] == "windows"
+        assert (await c.get("/fd/mac-hands/activity", headers=deck["jwt"])).json()["macs"][0]["os"] == "windows"
+    # A Mac app's hello, as it has always been: its name under "mac", no OS.
+    raw = await deck["pat"]()
+    async with FakeMac(deck["ws"], raw):
+        status = (await c.get("/fd/mac-hands/agent/status", headers=_agent())).json()
+        assert status["macs"][0]["mac"] == "Studio Mac" and status["macs"][0]["os"] == "mac"
+
+
 async def test_a_stopped_agent_and_a_slow_or_vanished_mac(deck):
     c = deck["client"]
 

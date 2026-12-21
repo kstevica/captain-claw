@@ -4,8 +4,11 @@ The Windows counterpart of Captain for Mac (`../captain-for-mac/`): ask about wh
 your own agents. The plan is `../docs/captain-windows-plan.md`. Every rule in `../captain-for-mac/README.md` holds
 here unless the plan says otherwise.
 
-**Where it stands: W0 (measuring).** There is no app yet: `CaptainForWindows.exe` is only the probe. The results
-are in `../docs/captain-windows-w0.md`.
+**Where it stands: W1, the ask.** The tray app asks about what's on screen: hold Right Ctrl (or click the tray
+icon), and Captain's window opens with the front window's text, your selection and what's under the pointer, as
+chips. Type a task or pick an action. The run is followed to its answer, which you can copy or paste back. The
+results are in `../docs/captain-windows-w1.md`, and W0's measurements in `../docs/captain-windows-w0.md`. Hands
+(agents working the PC) come in W2.
 
 ## Building
 
@@ -17,12 +20,56 @@ dotnet build CaptainForWindows.sln -c Debug
 
 | Project | What it is |
 |---|---|
-| `src/Captain.Windows` | The Windows layer: UI Automation (its COM interface, through the `Interop.UIAutomationClient` type library), the outline walker, input, window handling, OCR |
-| `src/Captain.Fixture` | Test windows of known controls that write down what happened to them: `--kind forms` (classic Win32 controls and a real Win32 menu bar) and `--kind wpf` |
-| `src/CaptainForWindows` | The app. In W0 only the probe flags below |
+| `src/Captain.Core` | What doesn't touch Windows, unit-tested: Flight Deck's client, the ask's meta and parts, screen.md, the hold key's timing, the run log, markdown, settings |
+| `src/Captain.Windows` | The Windows layer: UI Automation (its COM interface, through the `Interop.UIAutomationClient` type library), the screen reader, the hold key's hook, the front window, input, OCR, Credential Manager |
+| `src/Captain.Fixture` | Test windows that write down what happened to them: `--kind forms` (classic Win32 controls and a real Win32 menu bar), `--kind wpf`, and `--kind closed` (an app that doesn't share its text) |
+| `src/CaptainForWindows` | The app: tray, panel, settings (WPF), and the tools below |
+| `tests/Captain.Core.Tests` | xUnit tests for `Captain.Core` (`dotnet test tests/Captain.Core.Tests`) |
 
 Both executables declare per-monitor DPI awareness (v2) in their manifests, so UI Automation's rectangles, window
 rectangles and pointer positions are all in the same physical pixels (requirement 7).
+
+## The app
+
+Run `CaptainForWindows.exe` without flags. Settings are in `%APPDATA%\Captain for Windows\settings.json`, and
+the token is in Credential Manager (`Captain for Windows/<deck address>`). For runs that mustn't touch either:
+
+| Variable | What it does |
+|---|---|
+| `CAPTAIN_FOR_WINDOWS_HOME` | Another settings folder |
+| `CAPTAIN_FOR_WINDOWS_DECK` | The Flight Deck address for this run only |
+| `CAPTAIN_FOR_WINDOWS_TOKEN` | A token to use as it is (Credential Manager isn't read) |
+| `CAPTAIN_FOR_WINDOWS_NO_BROWSER` | Pairing opens no browser, and its token isn't written to Credential Manager |
+
+## The ask's tools and check
+
+```
+CaptainForWindows --read [<target>] [--title <words>] [--doc] [--shot window|screen] [--png <file>]
+CaptainForWindows --selftest "<task>" [--pair] [--front <target>] [--title <words>] [--point-center]
+                  [--action <id>] [--followup "<question>"] [--paste [--keep-clipboard]] [--out <dir>]
+CaptainForWindows --select-text <target> --text <words> [--title <words>]
+CaptainForWindows --close-tab <target> --tab <name> [--title <words>]
+CaptainForWindows --history-has <text>
+```
+
+- `--read` prints what an ask would take from the front window (or `<target>`'s): text, selection, pointer,
+  timings. `--doc` adds the screen.md an agent gets. The Ctrl+C fallback is off here.
+- `--selftest` makes one whole ask from inside the app: pairing if asked, the window in front, the trigger, the
+  task, the send, the run to its answer, a follow-up, paste-back. It prints JSON and keeps pictures of the panel.
+- `--select-text`, `--close-tab` and `--history-has` set up and check the end-to-end check's windows.
+  `--history-has` says only yes or no, never what the clipboard's history holds.
+
+`checks/w1_ask_check.py` is the ask end to end, against a deck of its own (database, data and home in a temporary
+folder) and a stand-in agent. It covers pairing, Notepad, Edge with paste-back, Chrome, and an app that doesn't
+share its text. Only the check's own windows are read and worked, and the person's clipboard is the same after.
+
+```
+dotnet build CaptainForWindows.sln
+set PYTHONUTF8=1
+..\.venv\Scripts\python.exe checks\w1_ask_check.py
+```
+
+While it runs, windows open, come to the front and close: don't type into the PC meanwhile.
 
 ## The probe (W0), as the Mac app's hands plan H0
 

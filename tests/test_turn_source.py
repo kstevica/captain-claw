@@ -110,6 +110,14 @@ def test_the_settings_show_the_mac_and_its_built_in_level():
     assert reasoning.governing_key("browser:mac", {"channels": {"browser:mac": "high"}}) == "browser:mac"
 
 
+def test_a_pc_is_captain_for_windows_and_runs_as_a_mac_does():
+    rows = {s["key"]: s for g in turn_source.settings_catalog() for s in g["sources"]}
+    assert rows["browser:windows"] == {"key": "browser:windows", "label": "Captain for Windows", "built_in": "low"}
+    assert turn_source.label_for("browser:windows") == "Captain for Windows"
+    assert reasoning.configured_effort("browser:windows", {"channels": {}}) == "low"
+    assert turn_source.built_in_thinking("browser:windows", "low") == turn_source.built_in_thinking("browser:mac", "low")
+
+
 def test_load_settings_rereads_on_change(tmp_path, monkeypatch):
     path = tmp_path / "reasoning_effort.json"
     monkeypatch.setattr(reasoning, "SETTINGS_PATH", path)
