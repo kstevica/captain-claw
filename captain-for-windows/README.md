@@ -50,8 +50,10 @@ rectangles and pointer positions are all in the same physical pixels (requiremen
 
 ## The app
 
-Run `CaptainForWindows.exe` without flags. Settings are in `%APPDATA%\Captain for Windows\settings.json`, and
-the token is in Credential Manager (`Captain for Windows/<deck address>`). For runs that mustn't touch either:
+Run `CaptainForWindows.exe` without flags. Its windows are drawn in software, not by the graphics card: with the
+card's memory full (a local model loaded on it), WPF's Direct3D drawing leaves windows empty or white. Settings are in
+`%APPDATA%\Captain for Windows\settings.json`, and the token is in Credential Manager (`Captain for Windows/<deck
+address>`). For runs that mustn't touch either:
 
 | Variable | What it does |
 |---|---|
