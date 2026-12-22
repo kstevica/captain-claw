@@ -660,3 +660,44 @@ async def test_a_pcs_away_mode_speaks_of_the_pc(deck):
         assert edit[-1]["body"]["text"].endswith("Answered at the PC.")
     for words in (mh.AWAY_OFF_PC, mh.AWAY_PC):
         assert "Mac" not in words and "Captain for Windows" in words
+
+
+async def test_a_pc_used_through_a_remote_connection_asks_with_away_mode_off(deck):
+    """Windows passes a remote connection's clicks on as a program's, so the person looking at the PC through one
+    can't answer its question there: the PC sends it here, away mode or not, saying so. Away mode going off leaves
+    such a question; the connection ending closes it."""
+    deck["link_telegram"]("alice", TG_ALICE)
+    c = deck["client"]
+    raw = await deck["pat"](name="Desktop · Desk PC")
+    async with FakeMac(deck["ws"], raw, away=False, hello={"machine": "Desk PC", "os": "windows"}) as pc:
+        await pc.ask(qid="q_aaaaaaaaaaaaaaa1", remote="yes")          # only a plain true says it
+        await pc.pinged()
+        assert pc.not_out() == [("q_aaaaaaaaaaaaaaa1", "away_off")] and await _asks(c, deck["jwt"]) == []
+        ask = await _open(deck, pc, title="Let Scout use Command Prompt?", remote=True)
+        assert ask["title"] == "Your PC (Desk PC)"
+        q = ask["questions"][0]
+        assert q["question"] == "Let Scout use Command Prompt?" and q["choices"] == ["Not now", "Only now"]
+        assert "“Always” and “Never” are said at the PC" in q["help"]
+        assert deck["rung"][-1]["body"] == ("Your PC (Desk PC) asks. You're using it through a remote connection, where a click "
+                                            "on its question doesn't count. Answer in Flight Deck, or at the PC.")
+        sent = await _until(lambda: [x for x in deck["tg"] if x["method"] == "sendMessage"])
+        assert "through a remote connection" in sent[-1]["body"]["text"] and "while you're away" not in sent[-1]["body"]["text"]
+        await _until(lambda: [m for m in pc.other if m.get("type") == "ask_out"])
+        # The PC's state says away mode is off, as it is: the question stays.
+        await pc.send({"type": "state", "working": None, "away": False})
+        await pc.pinged()
+        assert len(await _asks(c, deck["jwt"])) == 1
+        # Flight Deck turning away mode off leaves it too.
+        r = await c.post("/fd/mac-hands/away-off", headers=deck["jwt"], json={})
+        assert r.json() == {"ok": True, "macs": 1}
+        await pc.pinged()
+        assert len(await _asks(c, deck["jwt"])) == 1
+        r = await c.post(f"/fd/asks/{ask['id']}", headers=deck["jwt"], json={"answers": {"answer": "Only now"}})
+        assert r.status_code == 200
+        await _until(pc.answers)
+        assert pc.answers() == [{"type": "answer", "id": "q_0123456789abcdef", "answer": "once", "via": "Flight Deck"}]
+        await _until(lambda: not mac_away._OPEN)
+        await _open(deck, pc, qid="q_bbbbbbbbbbbbbbbb", remote=True)
+    # The PC went away with it open.
+    await _until(lambda: _none(c, deck))
+    await _until(lambda: not mac_away._OPEN)

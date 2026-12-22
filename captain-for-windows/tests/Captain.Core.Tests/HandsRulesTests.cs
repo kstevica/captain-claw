@@ -65,6 +65,8 @@ public class NeverListTests
         Assert.Contains("only the person", NeverList.Why(App("consent.exe", "User Account Control"), true));
         Assert.Contains("only the person", NeverList.Why(App("CredentialUIBroker.exe", "Windows Security"), true));
         Assert.Contains("answers their agents", NeverList.Why(App("CaptainForWindows.exe", "Captain"), true));
+        // The program build.ps1 ships has its own name.
+        Assert.Contains("answers their agents", NeverList.Why(App("Captain for Windows.exe", "Captain for Windows"), true));
         Assert.Null(NeverList.Why(App("notepad.exe", "Notepad"), true));
     }
 

@@ -5,8 +5,9 @@
 // No window is worked, nothing is clicked or typed and nothing is sent anywhere: the person at the PC is a stand-in that
 // answers when told to (or never), the deck is a list that keeps what would have been sent, and the clock is turned by
 // hand. It checks the switch, what an answer from away can be, that the first answer counts, that a late answer is
-// kept and used once, that a question about an app that runs commands stays at the PC, and that a task that didn't
-// start at the PC needs the switch. Prints a line per check and a summary; exits 1 when one fails.
+// kept and used once, that a question about an app that runs commands stays at the PC, that a task that didn't start
+// at the PC needs the switch, and that with a remote connection (or a click on the question that didn't count) the
+// question goes to the deck with away mode off. Prints a line per check and a summary; exits 1 when one fails.
 //
 // The person's own switches, answers and display are neither read nor changed: every store here keeps nothing (or a
 // file of its own in the temp folder), and the link never holds the display.
@@ -280,6 +281,73 @@ static class AwayCli
         Check("a question about an app that runs commands stays at the PC", a == null && Sent().Count == 0 && !both.WentOut);
         store.SetAway(false);
 
+        // ── Through a remote connection ──
+        // Away mode off. The person sees the PC through a remote connection, whose clicks Windows passes on as a
+        // program's: the question's window refuses them, and the question goes to the deck as well.
+        var rSent = new List<JsonObject>();
+        var rLock = new object();
+        var rd = new AwayDesk { Reaches = () => true };
+        rd.Send = m =>
+        {
+            lock (rLock) rSent.Add(m);
+            if (S(m, "type") == "ask") rd.IsOut(S(m, "id"));
+        };
+        List<JsonObject> RAsks() { lock (rLock) return rSent.Where(m => S(m, "type") == "ask").ToList(); }
+        string RLastId() => S(RAsks().LastOrDefault(), "id");
+        var rStore = new HandsStore(null);
+        var viewer = new RemoteViewer();
+        var rAsker = new AwayAsker(viewer, rd, rStore);
+        rAsker.Step("scout", Req(("action", "look"), ("app", "Mail")), acts: false);
+        rAsker.About("Mail", "mail-key", false);
+        a = await rAsker.Ask(App());
+        Check("no remote connection and no click refused: the question stays at the PC", a == null && RAsks().Count == 0 && !rAsker.WentOut && !rd.RemoteNow());
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(40);
+            viewer.Refuse();
+            await Task.Delay(40);
+            rd.Answered(RLastId(), "once", "Flight Deck", away: false);
+        });
+        a = await rAsker.Ask(App());
+        var rAsk = RAsks().LastOrDefault();
+        Check("a click on it that didn't count: the question goes to the deck, marked as a remote connection's, and the window hears it is there",
+            RAsks().Count == 1 && rAsk?["remote"]?.GetValue<bool>() == true && viewer.Decked == 1, $"asks {RAsks().Count} decked {viewer.Decked}");
+        Check("its answer from there counts with away mode off, and the record says how it came",
+            a == "once" && rStore.Log.LastOrDefault()?.Words == "The person answered remotely (Flight Deck).", $"{a} {rStore.Log.LastOrDefault()?.Words}");
+        rAsker.About("Notes", "notes-key", false);
+        a = await rAsker.Ask(App("scout", "Notes"));
+        Check("for ten minutes after, the next question goes to the deck at once, and the agent hears the person was asked there",
+            a == null && RAsks().Count == 2 && rAsker.WentOut && rAsker.Remotely);
+        var later = DateTime.UtcNow.AddSeconds(AwayDesk.Keep + 5);
+        rd.Now = () => later;
+        rAsker.About("Paint", "paint-key", false);
+        a = await rAsker.Ask(App("scout", "Paint"));
+        Check("and after that, back at the PC only", a == null && RAsks().Count == 2 && !rAsker.WentOut);
+        rd.RemoteConnection = () => true;
+        rAsker.About("Command Prompt", "cmd.exe", onlyHere: true);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(40);
+            rd.Answered(RLastId(), "once", "Telegram", away: false);
+        });
+        a = await rAsker.Ask(App("scout", "Command Prompt"));
+        Check("a remote connection that says so: any question goes to the deck at once, one about an app that runs commands included",
+            a == "once" && RAsks().Count == 3 && RAsks().Last()["remote"]?.GetValue<bool>() == true && S(RAsks().Last(), "title") == "Let Scout use Command Prompt?");
+        rd.RemoteConnection = () => false;
+        rd.Now = () => DateTime.UtcNow;
+        rd.Open(App("mole", "Notes"), "mole\napp\nnotes-key", "m1");
+        var awayOne = RLastId();
+        rd.Open(App("mole", "Mail"), "mole\napp\nmail-key", "m1", remote: true);
+        Check("with away mode off, an answer counts only for a question a remote connection sent",
+            !rd.Answered(awayOne, "once", "Telegram", away: false) && rd.Asks["mole\napp\nnotes-key"].Answer == null);
+        rd.Drop(why: "away_off", awayOnly: true);
+        Check("away mode going off takes back its own questions, not a remote connection's",
+            rd.Asks.ContainsKey("mole\napp\nmail-key") && !rd.Asks.ContainsKey("mole\napp\nnotes-key"));
+        Check("what the agent is told names the remote connection, not away mode",
+            HandsGate.AskedAway("whether Scout may use Mail", remote: true).StartsWith("The person is using the PC through a remote connection")
+            && HandsGate.AskedInBatch(1, remote: true).StartsWith("The person is using the PC through a remote connection")
+            && HandsGate.AskedAway("x").StartsWith("Away mode is on"));
+
         // ── With the channel ──
         var s2 = new HandsStore(null);
         using (var link = new HandsLink(s2, () => new ScriptAsker()) { KeepsAwake = false })
@@ -367,4 +435,20 @@ static class AwayCli
         power.Set(false);
         Check("the display can be kept on (a power request with its reason), and let go again", held && !power.Held);
     }
+}
+
+/// The person at the PC through a remote connection, for the checks: their click on the question doesn't count
+/// (Refuse), and they see when the question is on the deck as well (Decked).
+sealed class RemoteViewer : IAsker, IAtPc
+{
+    readonly WaitAsker _pc = new();
+    int _decked;
+
+    public event Action? Refused;
+    public int Decked => Volatile.Read(ref _decked);
+
+    public Task<string?> Ask(AskRequest r) => _pc.Ask(r);
+    public void Cancel() => _pc.Cancel();
+    public void OnDeck() => Interlocked.Increment(ref _decked);
+    public void Refuse() => Refused?.Invoke();
 }

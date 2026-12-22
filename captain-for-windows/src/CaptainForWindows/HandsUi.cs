@@ -345,14 +345,53 @@ sealed class AgentPointer
 
 /// A question to the person at the PC. It never takes the keyboard (nothing typed, by them or an agent, answers it),
 /// and only a real click of theirs on an answer does: a click a program makes, or UI Automation's Invoke, is ignored.
-sealed class AskWindow : IAsker
+/// So is a click through a remote connection (Windows passes those on as a program's): the window says why, and the
+/// question goes to the person's Flight Deck as well (Away.cs).
+sealed class AskWindow : IAsker, IAtPc
 {
     readonly Dispatcher _d;
     Window? _w;
     TaskCompletionSource<string?>? _open;
     DispatcherTimer? _timer;
+    TextBlock? _note;
+    bool _refused, _onDeck;
+    int _right, _bottom;          // where the window's bottom-right corner stays, in pixels
 
     public AskWindow(Dispatcher d) => _d = d;
+
+    /// A click on an answer didn't count.
+    public event Action? Refused;
+
+    public void OnDeck() => _d.BeginInvoke(() =>
+    {
+        if (_w == null) return;
+        _onDeck = true;
+        Note();
+    });
+
+    /// The line under the answers: what counts, and where else the question is.
+    void Note()
+    {
+        if (_note == null) return;
+        const string Didnt = "That click came from a program or through a remote connection, so it doesn't count.";
+        _note.Text = (_refused, _onDeck) switch
+        {
+            (true, true) => Didnt + " Answer it on your Flight Deck.",
+            (true, false) => Didnt + " Click it at the PC itself.",
+            (false, true) => "Also on your Flight Deck: answer it there if you're using this PC through a remote connection, where a click doesn't count.",
+            _ => "Only a click answers this. If nobody answers, nothing is done.",
+        };
+        _note.Foreground = _refused ? Theme.Warn : Theme.Sub;
+    }
+
+    /// Kept in the corner of the work area as the note grows or shrinks.
+    void Place()
+    {
+        if (_w == null) return;
+        var size = Overlay.Pixels(_w);
+        Native.SetWindowPos(Overlay.Handle(_w), Overlay.Topmost, _right - size.Width, _bottom - size.Height, 0, 0,
+            Overlay.SWP_NOSIZE | Overlay.SWP_NOACTIVATE | Overlay.SWP_SHOWWINDOW);
+    }
 
     /// How many questions this one asked (Settings shows none of it; the checks count).
     public static int Asked;
@@ -369,15 +408,17 @@ sealed class AskWindow : IAsker
         {
             Close(null);
             _open = tcs;
+            _refused = _onDeck = false;
             _w = Build(r, tcs);
             _w.Show();
             Showing?.Invoke(r);
-            var size = Overlay.Pixels(_w);
             Native.GetCursorPos(out var at);
             var work = Overlay.WorkArea(at.X, at.Y);
             var margin = (int)(16 * Overlay.Scale(Overlay.Handle(_w)));
-            Native.SetWindowPos(Overlay.Handle(_w), Overlay.Topmost, work.Right - size.Width - margin, work.Bottom - size.Height - margin, 0, 0,
-                Overlay.SWP_NOSIZE | Overlay.SWP_NOACTIVATE | Overlay.SWP_SHOWWINDOW);
+            _right = work.Right - margin;
+            _bottom = work.Bottom - margin;
+            Place();
+            _w.SizeChanged += (_, _) => Place();
             var left = r.Timeout;
             _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _timer.Tick += (_, _) =>
@@ -431,17 +472,25 @@ sealed class AskWindow : IAsker
             b.Margin = new Thickness(8, 0, 0, 0);
             b.Click += (_, _) =>
             {
-                if (!RealClickOn(b)) return;
-                if (tcs == _open) Close(a.Id);
+                if (tcs != _open) return;
+                if (!RealClickOn(b))
+                {
+                    _refused = true;
+                    Note();
+                    Refused?.Invoke();
+                    return;
+                }
+                Close(a.Id);
             };
             row.Children.Add(b);
         }
         body.Children.Add(row);
-        body.Children.Add(new TextBlock
+        _note = new TextBlock
         {
-            Text = "Only a click answers this. If nobody answers, nothing is done.", FontSize = 11, Foreground = Theme.Sub, FontFamily = Theme.Font,
-            Margin = new Thickness(0, 10, 0, 0),
-        });
+            FontSize = 11, FontFamily = Theme.Font, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0),
+        };
+        Note();
+        body.Children.Add(_note);
         w.Content = new Border
         {
             Background = Theme.Card, BorderBrush = Theme.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Child = body,

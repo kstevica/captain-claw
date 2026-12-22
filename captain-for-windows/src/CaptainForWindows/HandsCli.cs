@@ -247,7 +247,7 @@ sealed partial class HandsTest
     /// Where pictures of Captain's own windows go (--out), when asked for.
     public string? Out;
 
-    /// Only these parts (--only canvas,pad,files,link), when asked for.
+    /// Only these parts (--only canvas,pad,files,link,questions), when asked for.
     public string? Only;
 
     bool Wanted(string part) => Only == null || Only.Split(',', StringSplitOptions.TrimEntries).Contains(part);
@@ -362,8 +362,8 @@ sealed partial class HandsTest
             await Stop();
             await Minimized();
             await ThePointer();
-            await Questions();
         }
+        if (Wanted("questions")) await Questions();
         if (Wanted("link")) Fitted();
         if (Wanted("files")) await Files();
         if (Wanted("canvas")) await Canvas();
@@ -828,6 +828,8 @@ sealed partial class HandsTest
     async Task Questions()
     {
         var ask = new AskWindow(_ui);
+        var refusedClicks = 0;
+        ask.Refused += () => refusedClicks++;
         var pending = ask.Ask(new AskRequest("yes", Agent, "Test agent wants to press button “Send” in Captain.Fixture",
             "It asks first because it says “send”, and that may not be something you can take back.",
             new[] { new AskAnswer("no", "Don't"), new AskAnswer("yes", "Allow this once") }, 4));
@@ -858,6 +860,31 @@ sealed partial class HandsTest
         {
             try { inv.Invoke(); } catch { }
         }
+        // What the window says under its answers, read as the person would (UI Automation).
+        string Note()
+        {
+            try
+            {
+                var all = askWin == IntPtr.Zero ? null : Uia.FromHandle(askWin).FindAll(UIA.TreeScope.TreeScope_Descendants, Uia.Auto.CreateTrueCondition());
+                for (var i = 0; all != null && i < all.Length; i++)
+                {
+                    var name = all.GetElement(i).CurrentName ?? "";
+                    if (name.StartsWith("That click") || name.StartsWith("Also on your") || name.StartsWith("Only a click")) return name;
+                }
+            }
+            catch { }
+            return "";
+        }
+        await Task.Delay(300);
+        var said = Note();
+        Check("…and says why: the click came from a program or a remote connection, and doesn't count",
+            refusedClicks == 1 && said.StartsWith("That click came from a program or through a remote connection") && said.EndsWith("Click it at the PC itself."),
+            $"refused {refusedClicks}: {said}");
+        ask.OnDeck();
+        await Task.Delay(300);
+        said = Note();
+        Check("…and, once the question is on Flight Deck too, that it is answered there", said.EndsWith("Answer it on your Flight Deck."), said);
+        if (Out != null) ask.Picture(Path.Combine(Out, "question-refused.png"));
         var answer = await pending;
         Check("a program pressing its answer doesn't answer it (only a real click does): unanswered, it runs out", answer == null, answer ?? "");
         ask.Cancel();

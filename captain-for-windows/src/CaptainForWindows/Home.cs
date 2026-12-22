@@ -5,6 +5,7 @@
 //   CAPTAIN_FOR_WINDOWS_TOKEN       a token to use as it is; Credential Manager is never read for it
 //   CAPTAIN_FOR_WINDOWS_NO_BROWSER  pairing opens no browser, and its token isn't written to Credential Manager
 //   CAPTAIN_FOR_WINDOWS_VERSION_AS  a development build says it is this version (checks/ship_check.py); never in a release
+//   CAPTAIN_FOR_WINDOWS_REMOTE      0 or 1: whether the PC is used through a remote connection, instead of looking
 
 namespace CaptainForWindows;
 

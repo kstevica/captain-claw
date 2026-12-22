@@ -19,7 +19,8 @@ can be said (Flight Deck turns it into text; Captain has no recognizer of its ow
 the deck's voice or Windows' own; Esc or speaking stops it. "Record what I do" notes a process once, by the names of
 what was done (never a keystroke, never a password), and an agent does it again from Settings › Recordings. With
 away mode on (Settings › Away mode), a task from the phone or a schedule can use the PC, and its questions go to the
-phone too. Go live (tray menu) streams the window an agent works, with Captain's panel in a corner and the app's
+phone too; so do they, away mode or not, while you use the PC through a remote connection, whose clicks don't answer
+them there. Go live (tray menu) streams the window an agent works, with Captain's panel in a corner and the app's
 own sound, to Twitch, YouTube, Facebook or an address of your own. Settings › General says which version this is,
 who signed it, and whether your Flight Deck has a newer one; nothing installs itself. The results are in
 `../docs/captain-windows-w6.md`, `../docs/captain-windows-w5.md`, `../docs/captain-windows-w4.md`,
@@ -59,6 +60,7 @@ the token is in Credential Manager (`Captain for Windows/<deck address>`). For r
 | `CAPTAIN_FOR_WINDOWS_TOKEN` | A token to use as it is (Credential Manager isn't read) |
 | `CAPTAIN_FOR_WINDOWS_NO_BROWSER` | Pairing opens no browser, and its token isn't written to Credential Manager |
 | `CAPTAIN_FOR_WINDOWS_VERSION_AS` | A development build says it is this version (`checks/ship_check.py`); a release ignores it |
+| `CAPTAIN_FOR_WINDOWS_REMOTE` | `0` or `1`: whether the PC is used through a remote connection, instead of looking (the checks) |
 
 ## The ask's tools and check
 
@@ -146,9 +148,17 @@ CaptainForWindows --hands-link -deckURL <address> … [--nobody] [--away]
 - `--hands-link --nobody` has nobody at the PC to answer (its questions run out unless `click:<answer>` comes on
   its input), and `--away` starts with away mode on; it also reads `away` and `back`.
 
+A question at the PC counts only a click of the real mouse. Windows passes the clicks of a remote connection (Chrome
+Remote Desktop, Remote Desktop, TeamViewer, …) on as a program's, so those don't answer it: the question says so,
+and goes to Flight Deck as well, where you answer it as from away ("Only now" or "Not now" for an app; "Always" and
+"Never" are still said at the PC). It goes there at once while Windows' Remote Desktop or Chrome Remote Desktop is
+connected, and for ten minutes after a click that didn't count, whatever tool brought it; a question about an app
+that runs commands included, since you are looking at the PC.
+
 `checks/voice_check.py` runs the voice self-test against the deck's voice route with a stand-in for the speech
 service, three ways (no key, a key, a deck from before the streamed voice). `checks/away_check.py` is away mode end
-to end: questions from the PC answered in Flight Deck's question dialog, as from a phone. `checks/record_check.py`
+to end: questions from the PC answered in Flight Deck's question dialog, as from a phone, and the same with away mode
+off for a PC used through a remote connection. `checks/record_check.py`
 saves the self-test's recording to a private deck and hands it to a real agent, which does it again in a fresh
 fixture; it needs a model (see its header).
 

@@ -10,7 +10,10 @@ Checked: the question reaches the person, and their answer reaches the PC; a "no
 the agent stopped waiting is kept and used by the same step sent again, and by nothing else: another step that changes
 something, or the end of the run, takes the question back; a click at the PC still counts and takes the question
 back; with away mode off a turn from the phone gets nothing and no question leaves the PC; Flight Deck can turn away
-mode off; an app is let in "only now" from away.
+mode off; an app is let in "only now" from away. And with away mode off, a PC used through a remote connection
+(said by CAPTAIN_FOR_WINDOWS_REMOTE=1: its clicks don't answer the question there) sends the question to Flight Deck
+all the same, and the answer from there counts. Every other run says no remote connection is open, whatever is open
+on the PC the check runs on.
 
 Nothing of the person's is read or changed: the app keeps nothing in this mode, never holds the display on, and only
 the fixture window is worked. No real pointer or key is used.
@@ -49,7 +52,13 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 
-from captain_claw.flight_deck import agent_identity, agent_names, ask_routes, speaker_grants  # noqa: E402
+from captain_claw.flight_deck import (  # noqa: E402
+    agent_identity,
+    agent_names,
+    ask_routes,
+    mac_away,
+    speaker_grants,
+)
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
 from captain_claw.flight_deck import mac_hands as mh  # noqa: E402
 from captain_claw.flight_deck.agent_identity import AgentCaller  # noqa: E402
@@ -81,15 +90,15 @@ def free_port() -> int:
 class App:
     """Captain for Windows in its --hands-link mode, with nobody at the PC, its lines of JSON read as they come."""
 
-    def __init__(self, binary: str, deck: str, token: str, *flags: str):
-        self.binary, self.deck, self.token, self.flags = binary, deck, token, flags
+    def __init__(self, binary: str, deck: str, token: str, *flags: str, remote: bool = False):
+        self.binary, self.deck, self.token, self.flags, self.remote = binary, deck, token, flags, remote
         self.proc: asyncio.subprocess.Process | None = None
         self.events: list[dict] = []
         self.reader: asyncio.Task | None = None
 
     async def start(self) -> None:
         env = {**os.environ, "CAPTAIN_FOR_WINDOWS_TOKEN": self.token, "CAPTAIN_FOR_WINDOWS_NO_BROWSER": "1",
-               "CAPTAIN_FOR_WINDOWS_HOME": str(TMP / "app-home")}
+               "CAPTAIN_FOR_WINDOWS_HOME": str(TMP / "app-home"), "CAPTAIN_FOR_WINDOWS_REMOTE": "1" if self.remote else "0"}
         self.proc = await asyncio.create_subprocess_exec(
             self.binary, "--hands-link", "--nobody", "-deckURL", self.deck, "--files", str(TMP / "files"), *self.flags,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
@@ -341,6 +350,31 @@ async def main(binary: str) -> int:
         check("asked again, “Only now”: it reads the window", bool(q) and bool(out.get("ok")), out.get("error", ""), out["_ms"])
         more = await act("look", {"app": fx})
         check("and goes on in that app without asking again", bool(more.get("ok")) and await empty(), more.get("error", ""), more["_ms"])
+    finally:
+        await pc.stop()
+
+    # Away mode off, the PC used through a remote connection: its clicks don't answer the question there.
+    pc = App(binary, base, token, "--ask-app", remote=True)
+    try:
+        await pc.start()
+        await until(lambda: pc.last("started") or pc.last("error"), 20)
+        fx = (pc.last("started") or {}).get("fixture", "")
+        if not fx or not await until(lambda: bool(mh.connections("person")), 15):
+            check("the app started again, used through a remote connection", False, json.dumps(pc.last("error")))
+            return report()
+        going = asyncio.create_task(act("look", {"app": fx}, origin="web"))
+        q = (await until(asks, 10) or [None])[0]
+        remote = [a.remote for a in mac_away._OPEN.values()]
+        check("used through a remote connection, away mode off: the question reaches Flight Deck all the same",
+              bool(q) and not mh.connections("person")[0].away and remote == [True]
+              and q["questions"][0]["question"].startswith("Let Scout use") and q["questions"][0]["choices"] == ["Not now", "Only now"],
+              json.dumps(q, ensure_ascii=False)[:300] if q else "no question")
+        if q:
+            await answer(q, "Only now")
+        out = await going
+        check("and the answer from there counts: it reads the window", bool(q) and bool(out.get("ok")), out.get("error", ""), out["_ms"])
+        check("the PC's record says the answer came remotely", any("answered remotely" in line for line in record()),
+              "; ".join(record()[-3:]))
         return report()
     finally:
         await pc.stop()

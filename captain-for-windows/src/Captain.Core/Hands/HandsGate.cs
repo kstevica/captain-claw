@@ -55,6 +55,15 @@ public interface IAsker
     void Cancel();
 }
 
+/// The question's window at the PC. It tells a click on it that didn't count (a program's, or one brought by a
+/// remote connection: Windows can't tell the two apart), and says so when the question is on the deck as well.
+public interface IAtPc
+{
+    event Action? Refused;
+    /// The deck says the question shown now is with the person there too.
+    void OnDeck();
+}
+
 public enum Use { Read, Act, Keys }
 
 public sealed class HandsGate
@@ -171,16 +180,23 @@ public sealed class HandsGate
         lock (Once) return Once.Contains(key) || AnyApp(app);
     }
 
-    /// What an agent is told when the question went to the person's phone and no answer came yet.
-    public static string AskedAway(string what) =>
-        $"Away mode is on: the person may not be at the PC. They have been asked {what}, on the PC and through their Flight Deck, and haven't answered yet. Nothing was done. Send this same step again, unchanged, as your next step on the PC: it waits for their answer, and uses it if it has come. Any other step that changes something on the PC or in their browser takes the question back. Don't ask them the same thing yourself.";
+    /// Why the person may be answering on their Flight Deck rather than at the PC.
+    static string Why(bool remote) => remote
+        ? "The person is using the PC through a remote connection, where a click on the PC's question doesn't count."
+        : "Away mode is on: the person may not be at the PC.";
+
+    /// What an agent is told when the question went to the person's phone and no answer came yet. *remote*: it went
+    /// there because the PC is used through a remote connection.
+    public static string AskedAway(string what, bool remote = false) =>
+        $"{Why(remote)} They have been asked {what}, on the PC and through their Flight Deck, and haven't answered yet. Nothing was done. Send this same step again, unchanged, as your next step on the PC: it waits for their answer, and uses it if it has come. Any other step that changes something on the PC or in their browser takes the question back. Don't ask them the same thing yourself.";
 
     /// The same, for a step of a batch that earlier steps came before: those are done, and sending the batch again
     /// would do them twice. The question is taken back; the step alone asks again.
-    public static string AskedInBatch(int done) =>
-        $"Away mode is on: the person was asked, on the PC and through their Flight Deck, and hasn't answered yet. The {(done == 1 ? "step" : $"{done} steps")} before this one {(done == 1 ? "was" : "were")} done: don't send {(done == 1 ? "it" : "them")} again. The question was taken back. Send this step by itself, not in a batch: it asks again and waits for their answer.";
+    public static string AskedInBatch(int done, bool remote = false) =>
+        $"{Why(remote)} They were asked, on the PC and through their Flight Deck, and haven't answered yet. The {(done == 1 ? "step" : $"{done} steps")} before this one {(done == 1 ? "was" : "were")} done: don't send {(done == 1 ? "it" : "them")} again. The question was taken back. Send this step by itself, not in a batch: it asks again and waits for their answer.";
 
     bool WentOut => (Asker as AwayAsker)?.WentOut == true;
+    bool Remotely => (Asker as AwayAsker)?.Remotely == true;
 
     /// Ask the person about an app, and keep what they said.
     public async Task Settle(NeedAnswer need)
@@ -208,7 +224,7 @@ public sealed class HandsGate
                 Store.Note(Agent, need.Name, $"The person doesn't let it use {need.Name}.", refused: true);
                 throw new Fail("not_allowed", $"The person doesn't let {Who} use {need.Name} on this PC.");
             default:
-                if (WentOut) throw new Fail("asked", AskedAway($"whether {Who} may use {need.Name}"));
+                if (WentOut) throw new Fail("asked", AskedAway($"whether {Who} may use {need.Name}", Remotely));
                 throw new Fail("no_answer", $"The person hasn't answered whether {Who} may use {need.Name}. Nothing was read or done there.");
         }
     }
@@ -329,7 +345,7 @@ public sealed class HandsGate
                 Store.Note(Agent, app, "The person said no.", refused: true);
                 throw new Fail("refused", $"The person said no: {Who} may not {what} in {app}.");
             default:
-                if (WentOut) throw new Fail("asked", AskedAway($"whether {Who} may {what} in {app}"));
+                if (WentOut) throw new Fail("asked", AskedAway($"whether {Who} may {what} in {app}", Remotely));
                 throw new Fail("no_answer", $"The person hasn't answered whether {Who} may {what} in {app}. It was not done.");
         }
     }

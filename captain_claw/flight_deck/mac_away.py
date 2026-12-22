@@ -32,6 +32,14 @@ a schedule, another agent — uses the Mac only while away mode is on
 Captain for Windows has the same away mode, over the same socket: what the
 person reads names the computer the question came from ("Your PC (…)",
 "said at the PC"), from what its app said in its hello.
+
+A PC also sends its questions while it is used through a remote connection
+(Chrome Remote Desktop, Remote Desktop, …), away mode or not: Windows passes
+the clicks such a connection brings on as a program's, so the person looking
+at the PC can't answer its question there. Such a question says ``"remote":
+true``; it is taken with away mode off, carries the same answers as one from
+away, and away mode going off doesn't take it back (the PC decides all of
+that again on its side).
 """
 from __future__ import annotations
 
@@ -89,6 +97,13 @@ def _word(conn: Any) -> str:
     return "PC" if str(getattr(conn, "os", "") or "") == "windows" else "Mac"
 
 
+def _why(away: Any) -> str:
+    """Why the question reached the person here, after "Your PC (…)"."""
+    if getattr(away, "remote", False):
+        return "asks. You're using it through a remote connection, where a click on its question doesn't count."
+    return "asks while you're away."
+
+
 def remote_word(origin: str) -> str:
     """Where a turn from *origin* came from, when it isn't a chat the person is
     having at a computer ("" when it is, or nothing was said). A source this
@@ -114,6 +129,7 @@ class _Away:
     message: int = 0
     task: asyncio.Task | None = None
     over: str = ""               # why it is over before an answer ("answered_here", "moved_on", "lost", …)
+    remote: bool = False         # sent because the PC is used through a remote connection, not because of away mode
     created: float = field(default_factory=time.time)
 
 
@@ -170,7 +186,8 @@ async def asked(conn: Any, msg: dict) -> str:
     if kind not in ANSWERS or not title:
         await _not_out(conn, mac_id, "bad")
         return "bad"
-    if not getattr(conn, "away", False):
+    remote = msg.get("remote") is True
+    if not getattr(conn, "away", False) and not remote:
         await _not_out(conn, mac_id, "away_off")
         return "away_off"
     if _find(conn, mac_id) is not None:
@@ -189,7 +206,7 @@ async def asked(conn: Any, msg: dict) -> str:
         keep = KEEP_MAX_S
     keep = max(KEEP_MIN_S, min(keep, KEEP_MAX_S)) if keep == keep else KEEP_MAX_S
     away = _Away(conn=conn, mac_id=mac_id, kind=kind, owner=str(conn.user_id), slug=_line(msg.get("agent"), 80),
-                 title=title, ask_id="xa_" + secrets.token_hex(8))
+                 title=title, ask_id="xa_" + secrets.token_hex(8), remote=remote)
     _OPEN[away.ask_id] = away
     away.task = asyncio.create_task(_carry(away, _line(msg.get("detail"), MAX_DETAIL), keep))
     return "asked"
@@ -232,7 +249,7 @@ async def _carry(away: _Away, detail: str, keep: float) -> None:
             away.ask = await person_asks.open_ask(
                 away.owner, source="agent", title=f"Your {word} ({mac})", agent_name=name, questions=questions,
                 wait_s=keep, ask_id=away.ask_id, page=pages, quiet=not pages,
-                ring=(away.title, f"Your {word} ({mac}) asks while you're away. Answer in Flight Deck, or at the {word}."),
+                ring=(away.title, f"Your {word} ({mac}) {_why(away)} Answer in Flight Deck, or at the {word}."),
                 detail={"kind": "mac_" + away.kind, "mac": mac})
         except person_asks.AskError as exc:
             log.info("A Mac's question wasn't put: %s", exc)
@@ -301,9 +318,10 @@ async def over(conn: Any, msg: dict) -> bool:
     return True
 
 
-async def dropped(conn: Any) -> None:
-    """The Mac's connection is gone, or away mode went off there: its questions close."""
-    for away in [a for a in _OPEN.values() if a.conn is conn]:
+async def dropped(conn: Any, *, away_only: bool = False) -> None:
+    """The Mac's connection is gone, or away mode went off there (*away_only*): its
+    questions close — then only those away mode sent, not a remote connection's."""
+    for away in [a for a in _OPEN.values() if a.conn is conn and not (away_only and a.remote)]:
         await _end(away, "lost", wait=False)
 
 
@@ -312,13 +330,14 @@ async def agent_acted(owner: str, slug: str) -> int:
     questions its Mac requests asked are taken back first, here and on the
     Mac. So what it does there is never the answer. Returns how many."""
     mine = [a for a in _OPEN.values() if a.owner == owner and a.slug == slug and not a.over]
+    remote = {id(a.conn) for a in mine if a.remote}
     for away in mine:
         await _end(away, "moved_on")
     # The Mac may hold an answer already given, for the same step sent again: that is over too.
     from captain_claw.flight_deck import mac_hands
 
     for conn in list(mac_hands._CONNS.get(str(owner), [])):
-        if getattr(conn, "away", False) and not getattr(conn, "closed", False):
+        if (getattr(conn, "away", False) or id(conn) in remote) and not getattr(conn, "closed", False):
             with contextlib.suppress(Exception):
                 await conn.send({"type": "moved_on", "agent": slug})
     return len(mine)
@@ -361,7 +380,7 @@ async def _telegram_send(away: _Away, detail: str, mac: str) -> bool:
         return False
     word = _word(away.conn)
     text = (f"💻 {away.title}\n" + (f"{detail}\n" if detail else "")
-            + f"\nYour {word} ({mac}) asks while you're away. {_NOTE[away.kind].format(word)}")
+            + f"\nYour {word} ({mac}) {_why(away)} {_NOTE[away.kind].format(word)}")
     keys = [[{"text": words, "callback_data": f"{CALLBACK}:{away.ask_id}:{i}"}
              for i, (_id, words) in enumerate(ANSWERS[away.kind])]]
     data = await telegram_shared.call(token, "sendMessage", {

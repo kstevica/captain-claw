@@ -26,8 +26,8 @@ public static class NeverList
         "bioenrollmenthost.exe", "microsoft.aad.brokerplugin.exe",
     };
 
-    /// This app.
-    public static readonly HashSet<string> Captain = new(StringComparer.OrdinalIgnoreCase) { "captainforwindows.exe" };
+    /// This app: the development build's program, and the one build.ps1 ships.
+    public static readonly HashSet<string> Captain = new(StringComparer.OrdinalIgnoreCase) { "captainforwindows.exe", "captain for windows.exe" };
 
     /// Apps that run commands: there, nothing asks again before each command. Asked for with their own words,
     /// switched off together in Settings, and never used for a task that didn't start at the PC.
