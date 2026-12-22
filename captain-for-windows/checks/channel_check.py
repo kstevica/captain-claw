@@ -108,8 +108,9 @@ class App:
         self.reader: asyncio.Task | None = None
 
     async def start(self) -> None:
+        # No remote connection, whatever is open on the PC the check runs on (away_check.py checks one).
         env = {**os.environ, "CAPTAIN_FOR_WINDOWS_TOKEN": self.token, "CAPTAIN_FOR_WINDOWS_NO_BROWSER": "1",
-               "CAPTAIN_FOR_WINDOWS_HOME": str(TMP / "app-home")}
+               "CAPTAIN_FOR_WINDOWS_HOME": str(TMP / "app-home"), "CAPTAIN_FOR_WINDOWS_REMOTE": "0"}
         self.proc = await asyncio.create_subprocess_exec(
             self.binary, "--hands-link", "-deckURL", self.deck, "--answers", self.answers, "--files", str(FILES),
             *(["--live", self.live] if self.live else []),

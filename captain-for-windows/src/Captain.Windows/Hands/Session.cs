@@ -1301,7 +1301,7 @@ public sealed partial class Session : IDisposable
                     {
                         // Steps before it are done: a kept answer would be for a batch that must not be sent again.
                         (Gate.Asker as AwayAsker)?.Desk.Drop(Gate.Agent, "moved_on");
-                        r["say"] = HandsGate.AskedInBatch(results.Count);
+                        r["say"] = HandsGate.AskedInBatch(results.Count, (Gate.Asker as AwayAsker)?.Remotely == true);
                     }
                 }
                 results.Add(r);

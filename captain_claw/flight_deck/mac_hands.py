@@ -636,12 +636,13 @@ async def desk_ws(ws: WebSocket) -> None:
                     conn.knows_away = True
                     if not conn.away:
                         with contextlib.suppress(Exception):
-                            await mac_away.dropped(conn)
+                            await mac_away.dropped(conn, away_only=True)
             elif kind == "frame":
                 # Live view: a picture of the window an agent is working (mac_stream.py).
                 await mac_stream.on_frame(conn, msg)
             elif kind in ("ask", "ask_over"):
-                # Away mode: the Mac's question also goes to its person, wherever they are.
+                # Away mode (or a PC used through a remote connection): the question also goes to
+                # its person, wherever they are.
                 # Nothing in it may end the Mac's connection.
                 try:
                     await (mac_away.asked if kind == "ask" else mac_away.over)(conn, msg)
@@ -1132,7 +1133,7 @@ async def mac_away_off(body: AwayOffBody, user: dict = Depends(get_current_user)
         except Exception:
             continue
         conn.away = False            # until the Mac says its own
-        await mac_away.dropped(conn)
+        await mac_away.dropped(conn, away_only=True)
     return {"ok": True, "macs": told}
 
 

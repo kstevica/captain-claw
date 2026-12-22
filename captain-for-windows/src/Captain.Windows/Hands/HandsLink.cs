@@ -15,6 +15,10 @@
 // answer ("answer"). An answer counts only while away mode is on here, for a question this PC sent, and only one such a
 // question can have from away. The deck may turn away mode off ("away_off"); no message turns it on.
 //
+// While the PC is used through a remote connection (RemoteControl.cs), its questions go to the deck the same way with
+// away mode off ("ask" with "remote"): Windows passes the clicks such a connection brings on as a program's, so they
+// don't answer the window here. An answer to one of those counts with away mode off; away mode going off leaves them.
+//
 // Off (the switch, no deck, no token): no socket at all.
 
 using System.Net.WebSockets;
@@ -123,6 +127,7 @@ public sealed class HandsLink : IDisposable
         store.AwayChanged += AwayChanged;
         Desk.Send = m => Send(m);
         Desk.Reaches = () => Connected && DeckAway;
+        Desk.RemoteConnection = RemoteControl.On;
         store.WorkingChanged += _ =>
         {
             SendState();
@@ -156,7 +161,7 @@ public sealed class HandsLink : IDisposable
 
     void AwayChanged()
     {
-        if (!Store.Away) Desk.Drop(why: "away_off");
+        if (!Store.Away) Desk.Drop(why: "away_off", awayOnly: true);
         if (KeepsAwake) AwayPower.Shared.Set(Store.Away && Store.AwayKeepAwake);
         SendState();
         Changed?.Invoke();
@@ -362,7 +367,7 @@ public sealed class HandsLink : IDisposable
         List<string> quiet;
         lock (_lock) quiet = _lastAsked.Where(x => (now - x.Value).TotalSeconds > QuietMeansOver && !_current.ContainsKey(x.Key)).Select(x => x.Key).ToList();
         if (quiet.Count > 0) EndRuns(quiet);
-        if (Store.AwayTick()) Desk.Drop(why: "away_off");
+        if (Store.AwayTick()) Desk.Drop(why: "away_off", awayOnly: true);
         Desk.Sweep();
         ClientWebSocket? ws;
         lock (_lock) ws = _ws;
@@ -511,10 +516,11 @@ public sealed class HandsLink : IDisposable
                 if (Store.AwayUntil != null) Store.SetAway(false);
                 break;
             case "answer":
-                // The person, from away, through the deck: counted only while away mode is on here, for a question
-                // this PC sent, with an answer that question can have from away (Away.cs).
-                if (Store.Away && J.S(msg, "id") is { } answerId && J.S(msg, "answer") is { } answer)
-                    Desk.Answered(answerId, answer, J.S(msg, "via") ?? "");
+                // The person, from away, through the deck: counted only for a question this PC sent, with an answer
+                // that question can have from away, while away mode is on here or for a question that went out
+                // because of a remote connection (Away.cs).
+                if (J.S(msg, "id") is { } answerId && J.S(msg, "answer") is { } answer)
+                    Desk.Answered(answerId, answer, J.S(msg, "via") ?? "", away: Store.Away);
                 break;
         }
     }
