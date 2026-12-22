@@ -70,6 +70,11 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // Captain's windows are drawn by the processor, not the graphics card. When the card's memory is full (a local
+        // model loaded on it), WPF's Direct3D path draws nothing, without falling back by itself: an empty panel, a
+        // white Settings window. These windows are small and mostly still, so drawing them in software costs next to
+        // nothing; pictures of windows (WindowPicture) and going live don't go through WPF's drawing at all.
+        System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
         if (!args.Any(a => Tools.Contains(a))) return TrayApp.Run();
         Console_();
 #if !DEBUG

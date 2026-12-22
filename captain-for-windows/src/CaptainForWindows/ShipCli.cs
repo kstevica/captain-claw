@@ -63,6 +63,8 @@ static class ShipCli
             Updates.Compare("0.9.0", "0.10.0") == UpdateState.Update && Updates.Compare("0.2", "0.2.0") == UpdateState.Same
             && Updates.Compare("1.0", "0.9.9") == UpdateState.Ahead && Updates.Compare("dev", "0.2.0") == UpdateState.Unknown);
         Check("this copy says which it is", Home.Version == "dev" || Updates.Key(Home.Version) != null, Home.Version);
+        Check("its windows are drawn in software, so a graphics card full of a local model can't blank them",
+            System.Windows.Media.RenderOptions.ProcessRenderMode == System.Windows.Interop.RenderMode.SoftwareOnly);
 
         // ── What the deck said ──
         var u = new Updates("0.2.0");
