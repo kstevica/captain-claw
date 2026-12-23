@@ -300,8 +300,9 @@ class WebFetchToolConfig(BaseModel):
 class WebSearchToolConfig(BaseModel):
     """Web search tool configuration.
 
-    Supported providers: 'brave' (default), 'tavily', 'youcom', 'keenable'
-    (Keenable works without a key; keenable_api_key is optional).
+    Supported providers: 'brave' (default), 'tavily', 'youcom', 'keenable',
+    'webrouter' (Keenable works without a key; keenable_api_key is optional;
+    WebRouter needs no key and the 'webrouter' extra).
     """
 
     provider: str = "brave"

@@ -284,7 +284,9 @@ tools:
     api_key: ''
     # Optional: set to 'tavily' (uses tavily_api_key) or 'youcom' (uses
     # youcom_api_key / YDC_API_KEY) instead of Brave, or 'keenable' (no key
-    # needed; optional keenable_api_key / KEENABLE_API_KEY for higher limits).
+    # needed; optional keenable_api_key / KEENABLE_API_KEY for higher limits),
+    # or 'webrouter' (no key; pip install 'captain-claw[webrouter]'; searches go
+    # to Nimble first, then the next keyless provider if it fails or finds nothing).
     tavily_api_key: ''
     youcom_api_key: ''
     keenable_api_key: ''
