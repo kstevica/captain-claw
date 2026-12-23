@@ -1,7 +1,9 @@
 import { useContext, type ReactNode } from 'react'
-import { AlertTriangle, Bot, Folder, Loader2, Maximize2, Minimize2, Sparkles } from 'lucide-react'
+import { AlertTriangle, Bot, Folder, Loader2, Maximize2, Minimize2, Moon, Sparkles } from 'lucide-react'
 import { fmtRelative } from '../../services/schedulerApi'
 import { isFolderSourceId, type Facet, type LibraryState } from '../../services/fileLibraryApi'
+import { useProcessStore } from '../../stores/processStore'
+import { groupByState, type SourceState } from './sourceGroups'
 import { DialogFullscreen } from './dialogFullscreen'
 
 // Pieces the File library and the Data library share: the scan's progress
@@ -124,23 +126,69 @@ export function FacetRow({ label, count, icon, active, onClick }: {
   )
 }
 
-/** Where the files or tables are: one list of the agents and then the
- *  person's shared folders (vfs:<folder>), each folder marked as one. */
+/** Where the files or tables are: the agents by what they are doing now —
+ *  active, then sleeping, then offline — and below them the person's shared
+ *  folders (vfs:<folder>), each folder marked as one. */
 export function SourceFacetGroup({ agents, folders = [], value, onChange }: {
   agents: Facet[]; folders?: Facet[]; value: string; onChange: (v: string) => void
 }) {
-  const both = folders.length > 0 || isFolderSourceId(value)
+  const processes = useProcessStore((s) => s.processes)
+  // A picked agent or folder that no longer has anything still shows (at 0),
+  // in its group, so it can be cleared.
+  const missing = value && ![...agents, ...folders].some((f) => f.id === value)
+  const picked = isFolderSourceId(value)
+  const label = picked ? value.slice(4) : processes.find((p) => p.slug === value)?.name || value
+  const extra: Facet[] = missing ? [{ id: value, label, count: 0 }] : []
+  const allAgents = picked ? agents : [...agents, ...extra]
+  const allFolders = picked ? [...folders, ...extra] : folders
+  const both = allFolders.length > 0
+  const groups = groupByState(allAgents, processes)
+  const rows = (facets: Facet[]) => facets.map((f) => (
+    <li key={f.id}>
+      <FacetRow
+        label={f.label} count={f.count} active={value === f.id} onClick={() => onChange(f.id === value ? '' : f.id)}
+        icon={both ? <SourceIcon folder={isFolderSourceId(f.id)} /> : undefined}
+      />
+    </li>
+  ))
   return (
-    <FacetGroup
-      title={both ? 'Agents & folders' : 'Agents'}
-      allLabel={both ? 'Everywhere' : 'All agents'}
-      facets={[...agents, ...folders]}
-      value={value}
-      onChange={onChange}
-      labelOf={(id) => (isFolderSourceId(id) ? id.slice(4) : id)}
-      dot={both ? (id) => <SourceIcon folder={isFolderSourceId(id)} /> : undefined}
-    />
+    <div>
+      <FacetTitle>{both ? 'Agents & folders' : 'Agents'}</FacetTitle>
+      <ul className="flex flex-col gap-0.5">
+        <li>
+          <FacetRow
+            label={both ? 'Everywhere' : 'All agents'} active={!value} onClick={() => onChange('')}
+            count={[...agents, ...folders].reduce((n, f) => n + f.count, 0)}
+          />
+        </li>
+        {!groups && rows([...allAgents, ...allFolders])}
+      </ul>
+      {groups?.map((g) => (
+        <SourceSection key={g.id} label={g.label} mark={<StateMark state={g.id} />}>{rows(g.facets)}</SourceSection>
+      ))}
+      {groups && both && (
+        <SourceSection label="Shared folders" mark={<Folder className="h-3 w-3 text-sky-600 dark:text-sky-400" />}>{rows(allFolders)}</SourceSection>
+      )}
+    </div>
   )
+}
+
+/** One part of the agents-and-folders filter, under a small heading. */
+function SourceSection({ label, mark, children }: { label: string; mark: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={label} className="mt-2.5">
+      <div className="flex items-center gap-2 px-2.5 pb-1 text-[11px] font-medium text-zinc-500">
+        <span className="flex w-3.5 shrink-0 justify-center" aria-hidden>{mark}</span>{label}
+      </div>
+      <ul className="flex flex-col gap-0.5">{children}</ul>
+    </section>
+  )
+}
+
+/** The states' marks, as the agent lists draw them. */
+function StateMark({ state }: { state: SourceState }) {
+  if (state === 'sleeping') return <Moon className="h-3 w-3 text-indigo-500 dark:text-indigo-400" />
+  return <span className={`h-2 w-2 rounded-full ${state === 'active' ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-zinc-600'}`} />
 }
 
 export function SourceIcon({ folder, className = 'h-3.5 w-3.5' }: { folder: boolean; className?: string }) {
