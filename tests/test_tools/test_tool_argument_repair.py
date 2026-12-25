@@ -6,11 +6,21 @@ are the ones an onboarding exam on a Raspberry Pi had blocked."""
 
 from __future__ import annotations
 
+import random
+import re
+import time
+
 import pytest
 
 from captain_claw import exam_turn
 from captain_claw.tools.knowledge import KnowledgeTool
-from captain_claw.tools.registry import Tool, ToolRegistry, ToolResult, repair_arguments
+from captain_claw.tools.registry import (
+    Tool,
+    ToolRegistry,
+    ToolResult,
+    _debris_off,
+    repair_arguments,
+)
 
 SCHEMA = KnowledgeTool.parameters
 
@@ -69,3 +79,30 @@ async def test_the_registry_runs_the_call_the_model_meant(monkeypatch):
 def test_an_exam_turn_is_sent_only_the_tools_it_may_run():
     defs = [{"name": n} for n in ("knowledge", "read", "shell", "write", "web_search", "mcp_crm_find", "glob")]
     assert [d["name"] for d in exam_turn.offered(defs)] == ["knowledge", "read", "glob"]
+
+
+def _debris_off_before(value: str) -> str:
+    """The loop this replaced: right, but each pass read the whole value again."""
+    debris = re.compile(r"\s*(?:</?(?:parameter|invoke|function|tool_call)\b[^>]*>|>)\s*$")
+    before = None
+    while value != before:
+        before, value = value, debris.sub("", value)
+    return value.strip()
+
+
+def test_debris_comes_off_as_before():
+    pieces = ["<parameter=query>", "</parameter>", "<invoke", "</invoke>", "<function=x>", "</tool_call>", ">", ">>",
+              " ", "\n", "\t", "\x1c", "\u00a0", "list", "a", "<", "</", "parameter", "\r\n", "<parameters>", "é"]
+    pick = random.Random(7)
+    for _ in range(20_000):
+        value = "".join(pick.choice(pieces) for _ in range(pick.randint(0, 9)))
+        assert _debris_off(value) == _debris_off_before(value), repr(value)
+
+
+@pytest.mark.parametrize("tail", [">", "> ", "</invoke>", "<parameter ", " ", "<parameter=limit>"])
+def test_a_long_tail_of_debris_takes_no_time(tail):
+    # 400,000 characters: reading them again for each one took minutes.
+    sent = {"action": "search" + tail * (400_000 // len(tail)) + ("x" if tail == " " else "")}
+    started = time.perf_counter()
+    repair_arguments(sent, SCHEMA)
+    assert time.perf_counter() - started < 5
