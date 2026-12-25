@@ -10,6 +10,8 @@ from urllib.parse import urlencode, urlparse, parse_qs, urlunparse
 
 from aiohttp import web
 
+from captain_claw.web.open_access import AUTHENTICATED
+
 if TYPE_CHECKING:
     from captain_claw.config import WebConfig
 
@@ -76,6 +78,7 @@ _UNAUTHORIZED_HTML = """\
 <body><div class="box">
   <h1>Unauthorized</h1>
   <p>A valid access token is required.</p>
+  <p>Open the link this server printed when it started (in Docker: <code>docker logs</code>).</p>
 </div></body>
 </html>
 """
@@ -100,13 +103,15 @@ def create_auth_middleware(config: WebConfig) -> Callable:
         # ── 1. Already authenticated via cookie? ─────────────────────
         cookie = request.cookies.get(COOKIE_NAME, "")
         if cookie and _validate_cookie(cookie, auth_token, max_age_days):
+            request[AUTHENTICATED] = True
             return await handler(request)
 
         # ── 2. Token in query string? → set cookie + redirect ────────
         token_param = request.query.get("token", "")
         if token_param and hmac.compare_digest(token_param, auth_token):
             # WebSocket and API requests can't follow redirects — pass through directly.
-            if request.path == "/ws" or request.headers.get("Upgrade", "").lower() == "websocket" or request.path.startswith("/api/"):
+            if request.path == "/ws" or request.headers.get("Upgrade", "").lower() == "websocket" or request.path.startswith(("/api/", "/v1/")):
+                request[AUTHENTICATED] = True
                 return await handler(request)
 
             cookie_val = _make_cookie_value(auth_token)

@@ -1770,8 +1770,15 @@ class WebConfig(BaseModel):
     api_enabled: bool = True
     api_pool_max_agents: int = 50
     api_pool_idle_seconds: float = 600.0
-    # Authentication – set auth_token to enable; empty string = auth disabled
+    # Authentication – set auth_token to enable. Empty: on loopback no token is
+    # asked for (other websites' requests are refused); on any other host the
+    # server makes its own, kept beside the sessions database (web/open_access.py).
     auth_token: str = ""
+    # Serve other machines without a token: only behind a proxy that asks who you are.
+    allow_no_token: bool = False
+    # Names besides localhost, IP addresses and this machine's own that a server
+    # without a token answers to ("agent.example.com", ".example.com", "*").
+    allowed_hosts: list[str] = Field(default_factory=list)
     auth_cookie_max_age: int = 90  # days
     # Public run mode – expose a single section to anonymous users.
     # Set to a section name (e.g. "computer") to lock down all other routes.
