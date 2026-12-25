@@ -762,7 +762,9 @@ class TestWebServer:
         agent = _GuardAgent()
         fake = types.SimpleNamespace(agent=agent)
 
-        class _Req:
+        class _Req(dict):
+            remote = "127.0.0.1"      # Flight Deck, on this machine
+
             def __init__(self, body):
                 self._body = body
                 self.headers = {}

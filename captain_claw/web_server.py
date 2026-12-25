@@ -2119,14 +2119,15 @@ class WebServer:
     async def _api_tool(self, request: web.Request) -> web.Response:
         """Run a single tool deterministically (no agent turn) for the Flow engine.
 
-        Admin-locked: this executes arbitrary tools, so when an auth_token is
-        configured the caller (Flight Deck) must present it. Reuses the agent's
+        Owner-locked: this executes arbitrary tools, so the caller (Flight
+        Deck) must present the auth_token — with none set, it must be on this
+        machine (web/open_access.py). Reuses the agent's
         guarded execution path so base paths / file registry / policy apply.
         """
         from captain_claw.config import get_config as _gc
-        from captain_claw.web.public_auth import _is_admin
+        from captain_claw.web.open_access import owner_refused
         cfg = _gc()
-        if cfg.web.auth_token and not _is_admin(request, cfg.web):
+        if owner_refused(request, cfg.web):
             return web.json_response({"success": False, "error": "unauthorized"}, status=403)
         if not self.agent:
             return web.json_response({"success": False, "error": "agent not initialized"}, status=503)
@@ -2165,9 +2166,9 @@ class WebServer:
         with the agent's token, passes these on."""
         from captain_claw import custom_tool_callbacks
         from captain_claw.config import get_config as _gc
-        from captain_claw.web.public_auth import _is_admin
+        from captain_claw.web.open_access import owner_refused
         cfg = _gc()
-        if cfg.web.auth_token and not _is_admin(request, cfg.web):
+        if owner_refused(request, cfg.web):
             return web.json_response({"ok": False, "error": "unauthorized"}, status=403)
         try:
             body = await request.json()
@@ -2182,9 +2183,9 @@ class WebServer:
         own; or ({"close": id}) stop taking them."""
         from captain_claw import custom_tool_callbacks
         from captain_claw.config import get_config as _gc
-        from captain_claw.web.public_auth import _is_admin
+        from captain_claw.web.open_access import owner_refused
         cfg = _gc()
-        if cfg.web.auth_token and not _is_admin(request, cfg.web):
+        if owner_refused(request, cfg.web):
             return web.json_response({"ok": False, "error": "unauthorized"}, status=403)
         if not self.agent:
             return web.json_response({"ok": False, "error": "agent not initialized"}, status=503)
@@ -3443,6 +3444,9 @@ class WebServer:
         elif self.config.web.auth_token:
             from captain_claw.web.auth import create_auth_middleware
             app.middlewares.append(create_auth_middleware(self.config.web))
+        else:
+            from captain_claw.web.open_access import create_open_access_middleware
+            app.middlewares.append(create_open_access_middleware(self.config.web))
         # Shared-agent members (PR C): X-FD-Speaker only on /api/speaker/*
         # (and /ws, verified by its handshake) — after the owner-token check.
         from captain_claw.web.speaker_http import create_speaker_http_middleware
@@ -3944,6 +3948,8 @@ async def _run_server(config: Config) -> None:
             log.warning("BotPort client failed to start", error=str(exc))
             print(f"  BotPort client failed: {exc}")
 
+    from captain_claw.web.open_access import ensure_token
+    token_issued = ensure_token(config)
     app = server.create_app()
     runner = web.AppRunner(app)
     await runner.setup()
@@ -4030,6 +4036,10 @@ async def _run_server(config: Config) -> None:
         print(f"  PUBLIC MODE: only /{section} is accessible to anonymous visitors")
         if config.web.auth_token:
             print(f"  Admin access via: http://{host}:{port}/?token=<your-token>")
+    elif token_issued:
+        # The only place the person gets it from (Docker: `docker logs`).
+        print("  No web.auth_token is set, so this server made its own. Open this link once in each browser:")
+        print(f"  http://localhost:{port}/?token={config.web.auth_token}", flush=True)
     elif config.web.auth_token:
         print(f"  Authentication enabled. Access via: http://{host}:{port}/?token=<your-token>")
     if config.web.api_enabled and server._api_pool:

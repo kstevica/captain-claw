@@ -6,8 +6,9 @@ import fnmatch
 import re
 import shlex
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -87,14 +88,20 @@ def _normalize_tool_name(value: str) -> str:
 # open sends the rest inside it — {"action": "search\n<parameter=query>\nWACC weights"} — or a
 # closing tag's debris after a value ("search>\n\n</invoke>").
 _LEAKED_PARAMETER = re.compile(r"<parameter=([A-Za-z_][\w-]*)>")
-_TAG_DEBRIS = re.compile(r"\s*(?:</?(?:parameter|invoke|function|tool_call)\b[^>]*>|>)\s*$")
+_TAG_DEBRIS = re.compile(r"</?(?:parameter|invoke|function|tool_call)\b[^>]*>")
 
 
 def _debris_off(value: str) -> str:
-    before = None
-    while value != before:
-        before, value = value, _TAG_DEBRIS.sub("", value)
-    return value.strip()
+    """*value* without the tags and stray ``>`` at its end. One walk back from
+    the end, each step looking only at what follows the ``>`` before it: the
+    time grows with the length, however much debris there is."""
+    end = len(value.rstrip())
+    while end and value[end - 1] == ">":
+        tag = _TAG_DEBRIS.search(value, value.rfind(">", 0, end - 1) + 1, end)
+        end = tag.start() if tag else end - 1
+        while end and value[end - 1].isspace():
+            end -= 1
+    return value[:end].strip()
 
 
 def _typed(raw: str, spec: dict[str, Any]) -> Any:

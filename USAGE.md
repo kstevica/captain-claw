@@ -318,7 +318,7 @@ docker run -d -p 33080:33080 \
   kstevica/captain-claw-botport:latest
 ```
 
-- **Web UI:** http://localhost:23080
+- **Web UI:** http://localhost:23080 — the first time, open the link with the access token that the container prints: `docker logs <container>` (or `docker compose logs captain-claw`). To choose the token yourself, set `web.auth_token` in `config.yaml`.
 - **BotPort dashboard:** http://localhost:33080
 
 > **Note:** `config.yaml` and `.env` must exist in the current directory before running. If they don't exist, Docker creates empty directories instead of files, which causes a startup error.
@@ -2999,13 +2999,20 @@ web:
   enabled: false
   host: "127.0.0.1"
   port: 23080
-  auth_token: ""                  # set to enable authentication; empty = auth disabled
+  auth_token: ""                  # the access token; empty = see "Access token" below
   auth_cookie_max_age: 90         # days until auth cookie expires
+  allow_no_token: false           # serve other machines without a token (only behind a proxy that signs people in)
+  allowed_hosts: []               # more names a server without a token answers to, e.g. "agent.example.com"
   public_run: ""                  # set to "computer" to expose only Computer to anonymous visitors
   api_enabled: true               # OpenAI-compatible API proxy
   api_pool_max_agents: 50
   api_pool_idle_seconds: 600.0
 ```
+
+**Access token.** With `auth_token` set, every page and API call needs it: open `/?token=<token>` once in each browser, and add `?token=<token>` to API calls. With it empty:
+
+- **On this machine only** (`host: "127.0.0.1"`, the default) no token is asked for. The server answers to `localhost`, IP addresses and this machine's own name, and refuses requests sent by other websites. If you reach it under another name, through a proxy, set a token or add the name to `allowed_hosts`.
+- **Reachable from other machines** (any other `host`, and always in Docker) the server makes a token the first time it starts, keeps it in `web_token` beside the sessions database (`~/.captain-claw`; in Docker `/data/sessions`, so mount that folder to keep the token) and prints the link that signs you in. Set `auth_token` to choose your own.
 
 ### google_oauth
 
@@ -5331,7 +5338,7 @@ web:
   enabled: false
   host: "127.0.0.1"
   port: 23080
-  auth_token: ""                  # set to enable authentication
+  auth_token: ""                  # the access token; empty = made at start-up unless host is this machine only
   auth_cookie_max_age: 90         # days
   public_run: ""                  # "computer" to expose Computer to anonymous visitors
   api_enabled: true               # OpenAI-compatible API proxy
