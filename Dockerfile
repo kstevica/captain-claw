@@ -12,6 +12,8 @@ COPY captain_claw/ captain_claw/
 
 RUN pip install --no-cache-dir --timeout=120 .
 
+# The browser goes where the claw user can read it: root's own cache is closed to it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN playwright install --with-deps chromium
 
 # RUN pip install --no-cache-dir pocket-tts
