@@ -136,13 +136,13 @@ differently:
 uv build --wheel -o dist/
 uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o dist/constraints.txt
 PYTHONPATH=evals/harbor harbor run ... \
-  --ak source=$PWD/dist/captain_claw-0.9.4-py3-none-any.whl \
+  --ak source=$PWD/dist/captain_claw-0.9.5-py3-none-any.whl \
   --ak constraints=$PWD/dist/constraints.txt
 ```
 
 | `--ak` option | meaning |
 |---|---|
-| `source` | pip spec: `captain-claw==0.9.4`, a git URL, or a local wheel path (default: the latest release) |
+| `source` | pip spec: `captain-claw==0.9.5`, a git URL, or a local wheel path (default: the latest release) |
 | `constraints` | pip constraints file pinning dependencies (see above) |
 | `extras` | Captain extras to install, comma-separated (default `pdf`; `none` for none) |
 | `reasoning_effort` | `off` · `minimal` · `low` · `medium` · `high` · `xhigh` · `max` · `auto` (default `medium`) |

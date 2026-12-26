@@ -1,2 +1,2 @@
-export const APP_VERSION = '0.9.4'
-export const BUILD_DATE = '2026-12-08'
+export const APP_VERSION = '0.9.5'
+export const BUILD_DATE = '2026-12-27'
