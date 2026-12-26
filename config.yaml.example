@@ -193,6 +193,8 @@ memory:
   auto_sync_on_search: true
   max_workspace_files: 400
   max_file_bytes: 262144
+  max_knowledge_files: 3000          # files indexed in the workspace's knowledge/ folder, on top of max_workspace_files
+  max_knowledge_file_bytes: 10000000 # the largest file indexed there
   chunk_chars: 1400
   chunk_overlap_chars: 200
   cache_ttl_seconds: 45
@@ -277,6 +279,8 @@ tools:
     - sudo *
   read:
     max_file_bytes: 200000
+  edit:
+    max_file_bytes: 10000000 # the largest file the edit tool changes
   web_fetch:
     max_chars: 100000
   web_search:
@@ -421,6 +425,8 @@ web:
   host: 127.0.0.1
   port: 23080
   auth_token: ''          # the access token; empty: none on 127.0.0.1, one made at start-up on any other host
+  allow_no_token: false   # true: answer other machines without a token; only behind a proxy that asks who you are
+  allowed_hosts: []       # more names a server without a token answers to, e.g. [agent.example.com, .example.com]
   auth_cookie_max_age: 90 # days the browser stays authenticated
   api_enabled: true
   api_pool_max_agents: 50
@@ -485,6 +491,13 @@ scale:
   research_search_results: 10
   research_max_chars_per_fetch: 15000
   research_query_keywords: 10
+drive:
+  default: ''             # relaxed, diligent, persistent or ambitious; empty = diligent
+  initiative: true        # ambitious may add one obvious next step of its own
+  max_turn_steps: 1000    # the most steps one turn may grow to when the agent asks for more; 0 = it can't
+autonomous_work:
+  repeat_window_hours: 12    # hours before the same proposal may come up again
+  nudge_min_gap_minutes: 15  # minutes between two nudges
 deep_memory:
   enabled: true
   host: localhost

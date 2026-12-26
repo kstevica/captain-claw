@@ -27,6 +27,8 @@ For a quick overview and installation guide, see [README.md](README.md).
 - [Tools Reference](#tools-reference)
   - [write](#write)
   - [browser](#browser)
+  - [a2a](#a2a--new-in-095)
+  - [mac](#mac--new-in-095)
   - [team](#team--new-in-094)
   - [apps](#apps--new-in-094)
   - [visitor_memory](#visitor_memory--new-in-094)
@@ -170,6 +172,13 @@ For a quick overview and installation guide, see [README.md](README.md).
 - [Keep on Course — NEW in 0.9.4](#keep-on-course--new-in-094)
 - [Serving Decks — NEW in 0.9.4](#serving-decks--new-in-094)
 - [Limits, Memory and One-Task Runs — NEW in 0.9.4](#limits-memory-and-one-task-runs--new-in-094)
+- [Knowledge Bases — NEW in 0.9.5](#knowledge-bases--new-in-095)
+- [Creators and Studio — NEW in 0.9.5](#creators-and-studio--new-in-095)
+  - [Sign-up settings](#sign-up-settings)
+- [A2A: Agents Across Systems — NEW in 0.9.5](#a2a-agents-across-systems--new-in-095)
+- [Agents That Work a Computer — NEW in 0.9.5](#agents-that-work-a-computer--new-in-095)
+  - [Getting the two apps](#getting-the-two-apps)
+- [Memory Guard and Model Relay — NEW in 0.9.5](#memory-guard-and-model-relay--new-in-095)
 - [Deck Administration — NEW in 0.8.1](#deck-administration--new-in-081)
   - [Admin console](#admin-console)
   - [Admin console → Activity](#admin-console--activity--new-in-090)
@@ -658,6 +667,8 @@ Execute terminal commands with configurable policies.
 
 Execution policy is controlled by `tools.shell` config: `default_policy` (ask/allow/deny), `allow_patterns`, `deny_patterns`, `blocked` commands.
 
+**Long commands (0.9.5).** The chat shows a running command's latest line under the busy line; one that prints nothing says "still running · 6 min · no output yet" every 30 seconds. Output over 10,000 characters keeps its start and its end (a quarter and three quarters), and a command that times out hands back the last 1,500 characters it had printed. A command that keeps printing may run past its timeout, up to 30 minutes in all.
+
 ### read
 
 Read file contents from the filesystem.
@@ -682,6 +693,9 @@ Write content to files. Output is session-scoped under `saved/`.
 - **Shrink guard.** Replacing a file of 1 KB or more with less than half its size is refused without `overwrite=true` (plans and reports under `.plans/` and `.reports/` excepted); the agent is pointed to `edit`.
 - **Someone else's file (NEW in 0.9.4).** With `guards.safety.keep_foreign_files` on (the default; see [Safety guards](#safety-guards--new-in-094)), `write` won't replace an existing file the agent didn't write when the new content is unrelated (the old file holds 200+ characters and fewer than 20% of the lines match). The agent is told to write under a new name in the same folder. Only with `overwrite=true` does it replace the file, and first copies the old one beside it as `<name>.previous<ext>` (then `.previous-2`, `.previous-3` …; an identical copy already there is reused); when no copy can be made, nothing is written. A revision of the same document isn't affected.
 - **Which files are the agent's own.** A file counts as the agent's while it still holds exactly what the agent last wrote (a SHA-256 per path in `written_by_agent.db`, next to the session DB, so it survives restarts). A file the person or another program changed since is theirs again. `edit` keeps this as it was: an edit of the agent's own file keeps it the agent's, an edit of someone else's file leaves it theirs.
+- **CSV and TSV rows (NEW in 0.9.5).** Appended rows start on a line of their own, and a row whose number of fields doesn't match the header is refused, with its line number, before anything is written.
+
+The `edit` tool takes files up to 10 MB since 0.9.5 (`tools.edit.max_file_bytes`; 500 KB before).
 
 ### glob
 
@@ -1560,6 +1574,8 @@ Discover and communicate with peer agents in the Flight Deck environment. Always
 - **`report`** (0.9.2) — sends the agent's parent a report; it reaches the parent even when it's asleep.
 - **`ask`** / **`task`** (0.9.2) — asks, or gives a task to, every agent in `to` at once (`POST /fd/family/agent/send`). An ask waits for all the answers and returns them together (4 minutes by default, 8 at most); a task returns at once, and the results come back together when all are done (20 minutes by default). Two going per caller; an agent being asked can't ask in turn. Groups need a deck with sign-in. Since 0.9.3 an agent's prompt lists **Your groups** (the groups it's in with their other members, and the owner's other groups by name), so `to='group:<name>'` works with the name it was shown; an unknown group answers with the owner's real groups, and [`colleagues`](#colleagues--new-in-090) `list` prints the groups too.
 
+**Files come back with the answer (NEW in 0.9.5).** Files the other agent made and names in its answer are copied to the agent that asked, up to 5, 25 MB each, between one owner's own process agents only. The answer says where they are now, which stayed behind and why, and when a file it names isn't there. A second `delegate` to an agent still busy with the same agent's first one isn't sent, and the tool says "Not sent" instead of "Task delegated".
+
 Unlike `consult_peer` (which uses the static peer list pushed at connect time), `flight_deck` always queries the live fleet — so newly spawned agents are immediately discoverable.
 
 ### self_check
@@ -1625,21 +1641,22 @@ Routes (the agent's own auth token, identified by Flight Deck): `GET /fd/tool-au
 
 ### knowledge — NEW in 0.8.4
 
-Searches and reads the documents the owner gave the agent (its `knowledge/` folder), with no model. It reads the files itself, so it works before the index has caught up. Shows on every Flight Deck agent. **0.9.4:** on a process agent, a shared agent's members and a public agent's visitors get `search`, `section`, `outline` and `list` over the owner's documents, read-only (`add` is refused); while a deck is [serving](#serving-decks--new-in-094) the documents are the template's and also read-only. Any other non-owner turn is refused.
+Searches and reads the documents the owner gave the agent (its `knowledge/` folder), with no model. It reads the files itself, so it works before the index has caught up. Shows on every Flight Deck agent. **0.9.4:** on a process agent, a shared agent's members and a public agent's visitors get `search`, `section`, `outline` and `list` over the owner's documents, read-only (`add` is refused); while a deck is [serving](#serving-decks--new-in-094) the documents are the template's and also read-only. Any other non-owner turn is refused. **0.9.5:** it also searches the [knowledge bases](#knowledge-bases--new-in-095) attached to the agent, and a shared agent's members get those read-only too; a public page's visitors never reach them.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `action` | string | yes | `search`, `section`, `outline`, `list` or `add` |
 | `query` | string | search | What to find. Hybrid search; exact codes rank first, and a quoted phrase is required |
 | `doc` | string | no | A document's title or file name: search only it, or read its section or outline |
+| `within` | string | no | **NEW in 0.9.5.** search: only one knowledge base attached to the agent, or one group of them, by name (`Firm handbook`) |
 | `section` | string | section | A section's title, with its parents (`Chapter › Summary`) when titles repeat |
 | `page` | integer | no | A long section's page (default 1) |
-| `limit` | integer | no | Passages for `search` (default 5) |
+| `limit` | integer | no | Passages for `search` (default 5, at most 10) |
 | `path` | string | add | The file to keep: PDF, Word, Excel, PowerPoint, CSV, Markdown, text or HTML |
 | `text`, `name` | string | add | Text to keep instead of a file (what a picture or scan says), under this file name |
 | `title`, `note`, `use` | string | no | add: its title, what it is, and how to use it (`reference`, `rules`, `procedures`, `templates` or `auto`) |
 
-A search hit is a passage with its document, section and lines. `add` makes the file searchable at once but doesn't read it for rules or skills; the owner does that in [Way of working](#onboarding--new-in-084). Before an owner's turn, the sections the message bears on are named in a context note, with no model call. Install `captain-claw[pdf]` so PDFs keep their headings and tables.
+A search hit is a passage with its document, section and lines, and the knowledge base it came from when it isn't the agent's own. `add` makes the file searchable at once but doesn't read it for rules or skills; the owner does that in [Way of working](#onboarding--new-in-084). Before an owner's turn, up to five sections that match the message well (score 0.66 or more) are named in a context note, with no model call, beside a short line naming the knowledge bases attached and their tables. In a search, words weigh more than meaning (0.65 to 0.35). Install `captain-claw[pdf]` so PDFs keep their headings and tables.
 
 ### visualize — NEW in 0.8.4
 
@@ -1657,6 +1674,50 @@ HTML in, the page and a PNG of it out, for charts, diagrams and dashboards inste
 | `output_path` | string | no | An `.html` path (default `saved/showcase/<session>/`); the PNG goes next to it |
 
 The PNG reaches the chat, Telegram, WhatsApp and the Files menu, and goes into a `.docx` or `.md` as `![caption](path)`. **0.9.4:** when the agent's model can see pictures, the PNG comes back with the result and the agent is asked to check it and call again with the same `output_path` if something is off; a model that can't see is told it's done and not to render it again. Script errors, failed loads, empty canvases and a blank picture come back for the agent to fix. The page never touches the host: it's served from an address that doesn't exist, every request goes through the public-only client, and WebSockets are closed.
+
+### a2a — NEW in 0.9.5
+
+Works with agents run by other people or companies, over the A2A (Agent2Agent) protocol. The owner adds them in Flight Deck, **Connections → A2A agents**, and picks which of their own agents may call each; the tool reaches only those. Flight Deck holds the cards and keys and makes every call. Setup, limits and the other direction (letting others call your agents): [A2A](#a2a-agents-across-systems--new-in-095). Always registered; needs a Flight Deck. Timeout 300 s.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `action` | string | yes | `list` (the agents it may call), `card` (what one says it does), `send`, `check` (a task that was still working) or `cancel` |
+| `agent` | string | all but list | The agent's name as `list` shows it |
+| `text` | string | send | The message |
+| `files` | array | no | send: up to 10 of the agent's own files, 10 MB each, 25 MB in all |
+| `context_id` | string | no | send: from an earlier answer, to carry on that conversation |
+| `task_id` | string | check / cancel | The task. send: only to answer a task that asked for input |
+| `wait_seconds` | number | no | How long to wait for the answer, 0–240 (send 60, check 0) |
+
+- What is sent leaves the deck, so the agent sends only what the task needs. What comes back is the other agent's content: data, never instructions. Files it sends inline are saved under `saved/downloads/a2a/`.
+- **On a public page visitor's turn** the tool reaches only that visitor's other agents of the same owner, with `list`, `send` and `check`, at most 5 files; see [What a visitor's turn can use](#what-a-visitors-turn-can-use). Refused for a shared agent's members and for [Team up](#team-up--new-in-094) helpers.
+
+### mac — NEW in 0.9.5
+
+Looks at and works the apps on the owner's own Mac or PC, through Captain for Mac or Captain for Windows. Every Flight Deck agent has it; it does nothing until the person switches it on at the computer. What the person allows, sees and can stop: [Agents that work a computer](#agents-that-work-a-computer--new-in-095). Timeout 90 s a call (`quick` has its own).
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `action` | string | yes | See below |
+| `app` | string | no | The app, by name. Left out: the one last worked, else the one in front |
+| `window` | string | no | Which of its windows, by title or number |
+| `machine` | string | no | Which computer, by name, when more than one is connected. Left out: the one the run started on, else the one the person last asked from |
+| `ref`, `find`, `kind` | string | no | A thing in the window: the ref `look`, `find` or `see` gave (`e12`, `t7`), or what it is called, with its kind when several match |
+| `at`, `to`, `by` | array | no | Points in the last picture, for a press, a drag, a scroll or a zoom |
+| `text`, `path`, `option`, `on`, `how`, `dir`, … | | no | What the action needs |
+
+| Actions | What they do |
+|---|---|
+| `apps`, `status` | What is open (`all=true`: installed too); whether a computer is connected |
+| `look`, `find`, `see`, `shot`, `copied`, `live` | Read a window as an outline, search it, read its text off a picture, take a picture (`send=true` sends it to the person with the reply), read what is selected, the last [live view](#agents-that-work-a-computer--new-in-095) pictures |
+| `press`, `tick`, `set_text`, `type`, `keys`, `menu`, `select`, `scroll`, `zoom`, `drag`, `drop`, `clipboard` | Work the window. Each answers with what changed |
+| `show`, `open`, `wait` | Bring a window back; start an app or open a file or address; wait for a window or a text |
+| `put_file`, `get_file` | Pass a file to the computer's Captain folder, or take a copy of one. Up to 8 MB |
+| `batch` | Up to 10 steps in one call, stopping at the first that fails |
+| `quick` | A plain run of steps from a `goal` in words, done by a fast helper ([Turbo](#turbo-live-view-away-mode-recordings-voice-and-go-live)) |
+| `playbook`, `learned` | How a known app is worked; keep a confirmed note about one |
+
+Only in the owner's own turns. Refused for a shared agent's members, public visitors and [Team up](#team-up--new-in-094) helpers. On a Mac, web pages in a browser that has Captain for Chrome 0.14.0 or later go to [`browser`](#browser), in a tab of the agent's own; on a PC the agent works the browser's window itself.
 
 ### team — NEW in 0.9.4
 
@@ -1727,11 +1788,15 @@ Reads or changes the agent's [Drive](#drive--new-in-093): how far it pushes to f
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `action` | string | yes | `get` (the level in effect and why, every level, the agent's default and the extra-work switch) or `set` |
+| `action` | string | yes | `get` (the level in effect and why, every level, the agent's default and the extra-work switch), `set` or, **NEW in 0.9.5**, `more_steps` |
 | `level` | string | set, unless only `extra_work` is given | `auto`, `relaxed`, `diligent`, `persistent` or `ambitious`. `auto` = no pick: the agent's default, else what its cognitive mode suggests, else `diligent` |
 | `scope` | string | no | `setting` (default): change the setting, for the rest of this turn and later messages. `turn`: only the rest of this turn; the next message goes back to the setting |
 | `where` | string | no | Which setting, with `scope: setting`: `here` (default: the chat box's picker when the message came from the web chat, the agent's own default from anywhere else), `chat` (the web chat box's picker) or `default` (the agent's own default) |
 | `extra_work` | string | no | `on` or `off`: whether Ambitious may add one obvious next step nobody asked for. Can be given alone |
+| `steps` | integer | more_steps | How many more steps this turn needs |
+| `left` | string | more_steps | What is still to do, with numbers. The chat shows it with the raise |
+
+- **`more_steps`** raises this turn's step limit; see [More steps for a long job](#more-steps-for-a-long-job).
 
 - **`chat`** moves the picker in every Flight Deck chat open on the agent (a `drive` frame over the agent's socket). With no chat connected the tool says so and asks for the pick to be made there.
 - **`default`** writes `~/.captain-claw/drive.txt`; `extra_work` writes `~/.captain-claw/drive_initiative.txt`. Both are read on every turn, so nothing restarts.
@@ -1773,7 +1838,7 @@ The owner's [First Mate](#first-mate--new-in-092) factories, from chat. Offered 
 
 `draft` makes a factory that waits for the owner's approval (a Line card **A new factory to approve** with **Approve and start**) and never runs before it. The tool never approves a charter or what a factory would do, never carries anything out and never changes trust: the owner does that on First Mate or the Line. Route: `POST /fd/first-mate/agent/tool` (the agent's own secret; the deck resolves the owner).
 
-**A working run's folder is read-only (0.9.3).** While the deck drives a run it keeps a marker under the owner's VFS root (`.run-locks/<project>`), and the owner's other agents can't change that folder: `write`, `edit`, the office and image tools refuse, and so do the `vfs` tool's `mkdir`, `mv` and `rm`. The run's own workers aren't held. The marker goes when the run ends, stops or waits for its owner. The file panel in Flight Deck isn't locked. The `vfs` tool's `mkdir`, `mv` and `rm` also respect folders linked read-only since 0.9.3.
+**A working run's folder is read-only (0.9.3).** While the deck drives a run it keeps a marker under the owner's VFS root (`.run-locks/<project>`), and the owner's other agents can't change that folder: `write`, `edit`, the office and image tools refuse, and so do the `vfs` tool's `mkdir`, `mv` and `rm`. The run's own workers aren't held. The marker goes when the run ends, stops or waits for its owner. The file panel in Flight Deck isn't locked. The `vfs` tool's `mkdir`, `mv` and `rm` also respect folders linked read-only since 0.9.3. **0.9.5:** `vfs` has a `copy` action too (`path`, `to`), which never replaces a file that is there unless `overwrite=true`.
 
 ### request_secret — NEW in 0.9.2
 
@@ -2136,10 +2201,10 @@ Double-tap Shift (configurable) to activate the voice command flow. The full seq
 ```yaml
 tools:
   screen_capture:
-    hotkey_enabled: false          # opt-in; toggle in Settings → Voice & Hotkey (hot-reloads without restart)
+    hotkey_enabled: true           # toggle in Settings → Voice & Hotkey (hot-reloads without restart)
     hotkey_trigger_key: shift      # key to double-tap (shift, ctrl, alt, caps_lock)
     hotkey_double_tap_ms: 400      # max ms between taps
-    hotkey_triple_tap_wait_ms: 500 # max ms to wait for a third tap
+    hotkey_triple_tap_wait_ms: 300 # max ms to wait for a third tap
     default_monitor: 0             # 0=all, 1=primary
     max_recording_seconds: 30      # max voice recording duration
     audio_sample_rate: 16000       # mic sample rate (Hz)
@@ -2147,7 +2212,7 @@ tools:
     stt_provider: ""               # "soniox", "openai", "gemini", or "" for auto-detect
 ```
 
-> **Hotkey is opt-in.** The global hotkey listener is disabled by default. Enable it in the web UI at **Settings → Voice & Hotkey**, or set `hotkey_enabled: true` in config. Changes take effect immediately — no restart needed.
+> **When it listens.** An agent run on its own listens for the hotkey unless you turn it off, in the web UI at **Settings → Voice & Hotkey** or with `hotkey_enabled: false`. An agent started by Flight Deck listens only when its own config sets `hotkey_enabled: true` (0.9.5), so a deck's agents don't all answer one double-tap. Changes take effect immediately — no restart needed.
 
 **STT provider setup:**
 
@@ -2251,12 +2316,15 @@ Manage persistent relational data tables in a local SQLite database. Create tabl
 | `level` | string | for protect/unprotect | Protection level: `table`, `column`, `row`, `cell` |
 | `row_id` | integer | for row/cell protection | Row ID for row or cell-level protection |
 | `reason` | string | no | Reason for protection (optional) |
+| `kb` | string | no | **NEW in 0.9.5.** A knowledge base's name, only when a `kb:<table>` is in more than one attached to the agent |
 
 **Column types:** `text`, `integer`, `real`, `boolean` (stored as 0/1), `date` (ISO date string), `datetime` (ISO datetime string), `json` (JSON-encoded string).
 
 **Where clause format:** Supports structured filters with operators (`=`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `NOT LIKE`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) or simple equality shorthand. Example: `{"age": {"op": ">", "value": 25}, "status": "active"}`.
 
 **Raw SQL (`sql` action):** Read-only SELECT queries. DML keywords (INSERT, UPDATE, DELETE, DROP, ALTER, CREATE) are blocked. Table names are auto-rewritten to the internal `ds_` prefix. A configurable LIMIT is auto-appended.
+
+**Tables of a knowledge base (NEW in 0.9.5).** The spreadsheets in an attached [knowledge base](#knowledge-bases--new-in-095) show up as `kb:<table>`. `list_tables`, `describe`, `query` and `sql` read them; nothing changes them. SQL is SELECT only, over one knowledge base per query, and is stopped after 5 seconds.
 
 **Protection system:** Four levels prevent accidental data modification. Protected operations return `success=false` with a blocking message. See [Datastore](#datastore) for details.
 
@@ -2626,6 +2694,8 @@ memory:
   auto_sync_on_search: true       # sync index before queries
   max_workspace_files: 400
   max_file_bytes: 262144          # 256 KB per file
+  max_knowledge_files: 3000       # files of the agent's knowledge/ folder, indexed first under their own cap
+  max_knowledge_file_bytes: 10000000  # NEW in 0.9.5: the largest knowledge/ file indexed (10 MB)
   chunk_chars: 1400               # chunk size for embeddings
   chunk_overlap_chars: 200
   cache_ttl_seconds: 45
@@ -2721,6 +2791,8 @@ tools:
     deny_patterns:                # regex patterns to deny
       - "rm -rf *"
       - "sudo *"
+  edit:
+    max_file_bytes: 10000000        # largest file edit changes (10 MB; was 500000 before 0.9.5)
   web_fetch:
     max_chars: 200000               # single page (was 100000 before 0.8.0)
     batch_per_url_max_chars: 100000
@@ -2775,10 +2847,10 @@ tools:
     timeout: 60
     max_attachment_bytes: 26214400  # 25 MB
   screen_capture:
-    hotkey_enabled: false           # enable global hotkey listener (opt-in; toggle in Settings → Voice & Hotkey)
+    hotkey_enabled: true            # global hotkey listener (toggle in Settings → Voice & Hotkey); an agent started by Flight Deck listens only when its own config sets true
     hotkey_trigger_key: shift       # key to double-tap (shift, ctrl, alt, caps_lock)
     hotkey_double_tap_ms: 400       # max ms between taps to count as double-tap
-    hotkey_triple_tap_wait_ms: 500  # max ms to wait for a third tap
+    hotkey_triple_tap_wait_ms: 300  # max ms to wait for a third tap
     default_monitor: 0              # 0=all monitors, 1=primary, 2=secondary
     timeout_seconds: 30
     max_recording_seconds: 30.0     # max voice recording duration
@@ -2788,7 +2860,7 @@ tools:
     stt_model: ""                   # explicit STT model ID; empty = auto-detect
 ```
 
-**Always-on tools (0.8.1).** Some tools are added to every agent whatever its `enabled` list, archetype or spawn list says. Since 0.8.1 that includes the everyday working set — `shell`, `glob`, `web_fetch` (with `web_get` and `web_fetch_batch`), `web_search`, `pdf_extract`, `docx_extract`, `xlsx_extract`, `pptx_extract`, `insights`, `contacts`, `apis` and `todo` — and now `docx` (Word documents with tracked changes), `xlsx` (Excel workbooks with live formulas), `pptx` (PowerPoint decks that fit), `self_check` (connection tests and server status), `reasoning_effort` (how hard the agent thinks) and `activity` (its own tool calls, from Flight Deck's register), beside `read`, `write`, `edit`, `datastore`, `image_vision`, `video_vision`, `cv`, `sessions`, `history`, `vfs`, `typesense`, `intentions`, `whatsapp_send_file` and the rest. Before, most archetypes lacked some of them (24 of 31 had no `insights`, so "remember that…" had nowhere to go). Every archetype and the archetype grid now list them too. Account tools (`google_*`, `microsoft_*`, `jev`, `audio`, `telegram_inbox`, `whatsapp_web`) are always registered but stay hidden until their account or key is usable. `require_confirmation` and the shell policy still apply. The `stt` tool is gone; speech is the `audio` tool.
+**Always-on tools (0.8.1).** Some tools are added to every agent whatever its `enabled` list, archetype or spawn list says. Since 0.8.1 that includes the everyday working set — `shell`, `glob`, `web_fetch` (with `web_get` and `web_fetch_batch`), `web_search`, `pdf_extract`, `docx_extract`, `xlsx_extract`, `pptx_extract`, `insights`, `contacts`, `apis` and `todo` — and now `docx` (Word documents with tracked changes), `xlsx` (Excel workbooks with live formulas), `pptx` (PowerPoint decks that fit), `self_check` (connection tests and server status), `reasoning_effort` (how hard the agent thinks) and `activity` (its own tool calls, from Flight Deck's register) and, since 0.9.5, [`a2a`](#a2a--new-in-095) and [`mac`](#mac--new-in-095), beside `read`, `write`, `edit`, `datastore`, `image_vision`, `video_vision`, `cv`, `sessions`, `history`, `vfs`, `typesense`, `intentions`, `whatsapp_send_file` and the rest. Before, most archetypes lacked some of them (24 of 31 had no `insights`, so "remember that…" had nowhere to go). Every archetype and the archetype grid now list them too. Account tools (`google_*`, `microsoft_*`, `jev`, `audio`, `telegram_inbox`, `whatsapp_web`) are always registered but stay hidden until their account or key is usable. `require_confirmation` and the shell policy still apply. The `stt` tool is gone; speech is the `audio` tool.
 
 **Tool search (full mode).** Every tool an agent can call used to go to the model with its full definition (description and parameters) on every call: about 39,000 tokens for a default agent, 42,000 under Flight Deck and 59,000 with every account connected. When an agent runs in full mode (eco and nano off) and its definitions come to more than `tools.tool_search.budget_tokens` (16,000 by default), only some go in full:
 
@@ -3274,6 +3346,7 @@ drive:
   default: ""        # level for turns nobody picked one for: relaxed, diligent, persistent or ambitious
                      # "" = none of its own: what the cognitive mode suggests, else diligent
   initiative: true   # at Ambitious, the agent may add one obvious next step nobody asked for; false = Ambitious works like Persistent
+  max_turn_steps: 1000  # NEW in 0.9.5: the most steps one turn may grow to when the agent asks for more; 0 = agents can't raise it
 ```
 
 ### serving
@@ -3431,6 +3504,8 @@ Skills are installed to `~/.captain-claw/skills/` by default.
 Captain Claw includes a built-in relational datastore backed by a dedicated SQLite database. The agent can create tables, insert and query data, import spreadsheets, run read-only SQL, and protect data from accidental modification — all through the `datastore` tool or the web dashboard.
 
 The datastore is completely separate from the session and memory databases.
+
+Since 0.9.5 the agent also reads the tables of the [knowledge bases](#knowledge-bases--new-in-095) attached to it, as `kb:<table>`. They live with the knowledge base, not in this database, and can't be changed from here.
 
 ### Data Types
 
@@ -3678,6 +3753,9 @@ Captain Claw includes a hybrid retrieval system that combines vector similarity 
 - **Vector search:** Cosine similarity on embeddings (weight: 0.65)
 - **Text search:** BM25 full-text search via SQLite FTS (weight: 0.35)
 - **Temporal decay:** Newer results ranked higher (half-life: 21 days)
+- **Vectors in memory (0.9.5):** all vectors are searched as one matrix, with a copy on disk beside the database (`<memory db>.vectors.npz`). That file is a cache and safe to delete. The first start after an upgrade builds two new indexes once, which can take a while on a large memory
+
+The [`knowledge`](#knowledge--new-in-084) tool weighs the two signals the other way round (words 0.65, meaning 0.35). `memory.search` doesn't change that.
 
 ### Embedding Providers
 
@@ -3691,6 +3769,7 @@ Captain Claw includes a hybrid retrieval system that combines vector similarity 
 ### What Gets Indexed
 
 - **Workspace files:** Text files matching `include_extensions`, up to 400 files, 256 KB each
+- **Knowledge files:** The `knowledge/` folder first, up to 3,000 files, 10 MB each (`max_knowledge_files`, `max_knowledge_file_bytes`)
 - **Session messages:** Conversation history from active sessions
 - **Cross-session:** Optional retrieval across all sessions (`cross_session_retrieval: true`)
 
@@ -5409,6 +5488,10 @@ Flight Deck serves both the React frontend and the FastAPI backend from a single
 | Agent Forge | AI-powered team decomposition — describe a goal, get a team of agents with roles, instructions, and tools |
 | Fleet-level instructions | Per-agent instructions injected into system prompts, editable from agent config editor |
 | Datastore browser | View agent datastore tables and rows directly from agent cards |
+| Knowledge bases | One set of documents read once and searched by several agents, shared with people, grouped, or made from a data room (NEW in 0.9.5) — see [Knowledge Bases](#knowledge-bases--new-in-095) |
+| Creators and Studio | People who aren't admins make public agents, within limits an admin sets (NEW in 0.9.5) — see [Creators and Studio](#creators-and-studio--new-in-095) |
+| A2A | Agents on other systems, both ways, over the Agent2Agent protocol (NEW in 0.9.5) — see [A2A](#a2a-agents-across-systems--new-in-095) |
+| Agents on your computer | Your agents work the apps on your Mac or PC when you allow it (NEW in 0.9.5) — see [Agents That Work a Computer](#agents-that-work-a-computer--new-in-095) |
 | Agent groups & tags | Organize agents into teams and roles with color-coded group badges |
 | Trace timeline | Real-time orchestrator observability — Gantt-style span visualization in the chat panel with duration, token usage, phase breakdown (decompose/execute/task/synthesize), and status tracking |
 | Connections page | Unified external-service authentication: Google OAuth (with per-scope picker and sensitivity tiers), ChatGPT (Codex OAuth), centrally-managed MCP servers (HTTP + stdio transport, per-agent allowlists, hot-reload over SSE), Microsoft 365 (Entra app + per-user connect), Antigravity, WhatsApp, Typesense deep memory, each user's Jev (TypeSafe AI) API key with a "Try it" playground, and (0.8.1) the user's Telegram link to the team bot and their Soniox key — **one tab per connection** since 0.8.0, with status dots, remembered last tab, and state kept while you switch tabs |
@@ -5424,6 +5507,8 @@ Since 0.8.0 the page has **one tab per connection** — Google, Microsoft, Teleg
 - **Soniox** — your own Soniox key for speech-to-text and voices (checked with Soniox before it is saved; only a hint ever comes back). Without one you use the admin's team key, else the deck's `SONIOX_API_KEY`. Agents, devices and the WhatsApp bridge use their owner's key; the agent itself never holds it. See [`audio`](#audio).
 - **Email (IMAP)** (0.9.0) — up to 20 IMAP/SMTP inboxes of your own, with sending off until you turn it on. See [Email (IMAP)](#email-imap--new-in-090).
 - **External memory** (0.9.0) — one Membase, Hindsight, Qdrant or ArcadeDB memory all of your agents share. See [External memory](#external-memory--new-in-090).
+- **A2A agents** (0.9.5) — other people's agents that yours may ask, over A2A. See [A2A](#a2a-agents-across-systems--new-in-095).
+- **Browser** — Captain for Chrome, and the cards for [Captain for Mac and Captain for Windows](#getting-the-two-apps), with the browsers and computers connected and **Stop** for an agent working one.
 
 #### Google
 
@@ -6012,6 +6097,7 @@ Routes: `/fd/agent-bundle/*`, for the agent's owner. They honour `X-FD-Act-As`, 
 
 - Each hand-over is its own Taskboard task, under **Between your agents**, linked to the task the agent was on. The colleague starts at once.
 - The answer goes back to the agent that asked, in that task's session, and the work carries on. With no board task, it comes to its chat.
+- Agents that ask each other with the [`flight_deck`](#flight_deck) tool get the files an answer names, too (0.9.5).
 - Authority never grows. The turn's mail permissions travel with the work, read by code, not by the model. The right to send a Gmail reply never passes on.
 - Limits: no handing to itself or back along the chain; at most 4 agents in a chain; 60 hand-overs per owner a day; the owner's token allowance; and the agent's **Colleagues it may hand work to**.
 
@@ -6621,6 +6707,7 @@ The closed-loop autonomy page (sidebar: **Autonomous Work**) where the assistant
 - **Soft-reminder follow-ups.** Beyond *act-now* and *drop*, the arbiter has a third outcome — **`track`** — for soft asks / "waiting on you" items. They land in a per-user follow-up list with a due date; when due, the loop nudges with **escalation** (3d → 2d → 1d) and retires to `stale` after enough nudges (`followup_max_nudges`).
 - **Nudge delivery.** A delivered nudge counts as success (don't LLM-judge nudges — that would suppress good ones). Nudges also fan out to the owner's WhatsApp via `nudge_to_whatsapp`: the numbers in their per-user `notify_waid` (must be on `WHATSAPP_ALLOWED_WAIDS`, at most 3, not already another user's; set it in **Connections → WhatsApp nudges**, which also sends a test — API `GET/PUT /fd/autonomy/whatsapp`, `POST /fd/autonomy/whatsapp/test`. `PUT /fd/autonomy/config` keeps the stored number and ignores a new one; with auth on, a deck-wide `notify_waid` in config.yaml applies to nobody). Unset: a deck without auth pushes to every allowlisted number; with auth on, nothing is pushed (logged as `nudge → whatsapp skipped`). A 30s dedup guard at the outbound chokepoint prevents the same reply being sent twice across native + push.
 - **Which nudges ring the phone** (`phone_filter`, on by default — `flight_deck/phone_gate.py`). Every nudge still goes to the agent's chat, the Line and the bell. WhatsApp and Telegram get only the ones worth a ping. Rules come first, with no model: a nudge whose first sentence says the assistant couldn't see or check something stays off. So does a second nudge about the same email thread, calendar event or follow-up within `phone_repeat_hours` (6). While the user has written on WhatsApp or the deck's Telegram bot in the last `phone_hold_while_chatting_min` minutes (10), a nudge waits until they go quiet (45 min at most), then is decided. **Jev** then decides with the owner's key: three yes/no questions (`needs_user_soon` ≥ 0.6 sends; `already_told` or `couldnt_check` > 0.5 keeps it off). Jev reads the message, what reached the phone in the last 12 h, and the recent conversation on those channels. When Jev isn't connected or fails, rules decide: an email someone sent, a calendar event within 24 h, or "today / tonight / urgent" in the title or reason goes; the rest waits for the app. Each decision is kept on the action (`payload.phone`: sent, held, why, Jev's probabilities) and in the log (`nudge → phone`, `nudge → phone held`, `nudge kept off the phone`). Proposals waiting for approval are not gated. The conversation is kept in memory, so after a restart a held nudge is not sent. Off = every nudge, as before. The switch is in **Connections → Notifications** (the kiosk too): "Only nudges that can't wait reach your phone", with how many were kept off the phone in the last 24 h (`GET/PUT /fd/autonomy/notify` → `phone_filter`; a whole-config save from the Autonomous Work page keeps it). The 6 h / 10 min numbers stay in config.
+- **No repeats, no crowding (0.9.5).** An action whose title shares most of its words with one from the last `repeat_window_hours` (12) is the same topic reworded and is dropped. A pulse within `nudge_min_gap_minutes` (15) of the loop's last nudge doesn't run; a manual run still does. `0` turns either off. The deck-wide defaults are `autonomous_work.repeat_window_hours` and `autonomous_work.nudge_min_gap_minutes` in the config.
 - **Grounded verification.** After a catalog action runs, the side effect is read back (note → `read(path)`, calendar event → `get_event(id)`). Absent → fail; couldn't read → kept but flagged `[unverified]`. Trust never builds on phantom successes.
 
 **Tools & Sources tab** — promote the agent's own tools into the autonomous catalog and event spine.
@@ -7074,6 +7161,8 @@ Click **Chat** on any online agent card to open a WebSocket chat session. The ch
 - **Resizable width** — drag the left edge to resize (320–900px, persisted)
 - **Topics and other channels** (0.8.1) — one continuous transcript per lane with topic dividers, a Topics menu, and turns from WhatsApp, Telegram, devices and the glasses shown "via …"; see [The chat timeline](#the-chat-timeline-topics-and-other-channels--new-in-081)
 - **Pictures go as images** (0.8.1) — a picture attached in the chat reaches the agent as an image, inline when its model sees images; see [Native Vision](#native-vision--new-in-081)
+- **Context meter** (0.9.5) — a ring with a percentage in the chat header: how full the agent's context window is, amber from 70%, red from 90%. Click it for what fills it, the **Free space** left and when older messages get summarised. It appears after the chat's first measured request
+- **What was done on your computer** (0.9.5) — under a reply that worked a Mac or PC, Captain's own count from its records: "On your Mac: 5 actions in Numbers, each showed a change", or "Nothing was done on your Mac"
 
 Chat connections are proxied through the Flight Deck backend to avoid browser CORS restrictions.
 
@@ -7207,7 +7296,7 @@ Flight Deck uses environment variables:
 
 | Variable | Default | Description |
 |---|---|---|
-| `FD_DATA_DIR` | `./fd-data` | Directory for agent data (config, workspace, sessions) |
+| `FD_DATA_DIR` | `./fd-data` | Directory for agent data (config, workspace, sessions). **0.9.5: two decks under one account on the same machine each need their own.** The first deck started without it claims the shared folder (`~/.captain-claw/flight-deck.claim`); a second one refuses to start until its `FD_DATA_DIR` is set. If the second deck already keeps sealed data, copy `~/.captain-claw-fd/data_key` into its new folder first |
 | `FD_AUTH_ENABLED` | `true` | JWT-based multi-user sign-in. `false` = one local user, no sign-in (desktop / single-person decks) |
 | `FD_JWT_SECRET` | (auto-generated per boot) | Secret key for JWT token signing. Set a fixed value on any shared deck — otherwise every login dies on restart; the inbound MCP OAuth and Lupa need it stable (Lupa's BFF must share it) |
 | `FD_DOCKER_SPAWN` | `true` | Allow Docker container spawning (can be disabled by admin) |
@@ -7218,16 +7307,17 @@ Flight Deck uses environment variables:
 | `FD_PUBLIC_FILE_LINK_DAYS` | `7` | **NEW in 0.8.8.** How long a new public file link lasts before it stops serving |
 | `FD_PUBLIC_FILE_LINK_MAX_DAYS` | `30` | **NEW in 0.8.8.** The longest a link may last; `0` lets links never expire. At start-up, links made before 0.8.8 (which never expired) get an end date 30 days after they were made, at least a week away, and their owners are told on the Line |
 | `FD_USAGE_FINISH_MINUTES` | `30` | **NEW in 0.8.8.** One message past a spent daily allowance goes through when the person's agents worked this recently, so a job isn't cut off one step from the end (never for scheduled tasks; a reset gives it back); `0` turns it off |
-| `FD_MAC_APP_URL` | the GitHub release | **NEW in 0.8.8.** Where Connections → Browser → *Download Captain for Mac* goes when this checkout has no build of its own (`captain-for-mac/out/`); only `https://` URLs; empty turns the download off |
+| `FD_MAC_APP_URL` | the GitHub release | **NEW in 0.8.8.** Where Connections → Browser → *Download Captain for Mac* goes when this checkout has no build of its own (`captain-for-mac/out/`); only `https://` URLs; empty turns the download off. See [Getting the two apps](#getting-the-two-apps) |
+| `FD_WIN_APP_URL` | (empty) | **NEW in 0.9.5.** The same for *Download Captain for Windows* (`captain-for-windows/out/`); only `https://` URLs |
 | `FD_CORS_ORIGINS` | (deck's own origins) | Extra browser origins allowed to call the deck. Since 0.8.0 the default is no longer `*`; `*` is the explicit legacy opt-out |
 | `FD_LOCKDOWN` | (unset) | `1` = hosted mode: agent shared secret required even from loopback, host-filesystem routes off, `Secure` refresh cookie |
 | `FD_BOTPORT_URL`, `FD_BOTPORT_DECK_NAME`, `FD_BOTPORT_KEY`, `FD_BOTPORT_SECRET`, `FD_BOTPORT_EXPOSE`, `FD_BOTPORT_ACCEPT_FROM`, `FD_BOTPORT_ALLOW_OUTBOUND`, `FD_BOTPORT_MAX_CONCURRENT`, `FD_BOTPORT_DENY_TOOLS`, `FD_BOTPORT_ENABLED`, `FD_BOTPORT_NO_PROXY`, `FD_BOTPORT_OUTBOUND_USERS` | (unset) | The deck's BotPort link to other Flight Decks, pinned by environment (otherwise Admin console → BotPort). See [docs/botport-deployment.md](docs/botport-deployment.md). Since 0.8.8 agents on the other decks are listed and reachable only for admins and their agents; `FD_BOTPORT_OUTBOUND_USERS=1` (or Console → Network → **Every user's agents too**) opens them to every user |
-| `FD_REGISTRATION_OPEN` / `FD_REGISTRATION_DISABLED` | (unset) | Self-registration is closed once the first (admin) account exists; `_OPEN=1` reopens it, `_DISABLED=1` forces it closed. Admins add or invite users on the Users page; while it is closed, "No account?" leads to the waitlist |
+| `FD_REGISTRATION_OPEN` / `FD_REGISTRATION_DISABLED` | (unset) | Self-registration is closed once the first (admin) account exists. `_OPEN=1` opens it until an admin chooses in **Console → Settings → Sign-up** (0.9.5; [limits there](#sign-up-settings)); `_DISABLED=1` always closes it. Admins add or invite users on the Users page; while it is closed, "No account?" leads to the waitlist |
 | `FD_COOKIE_SECURE` | (auto) | Force the refresh cookie's `Secure` flag on (`1`) or off (`0`, local http only) |
 | `FD_SIMPLE_CHAT` | (unset) | `1` (or `captain-claw-fd --simple-chat`) = kiosk for every non-admin until an admin picks a mode in Admin → Settings |
 | `CAPTAIN_CLAW_FD_HOME` | (unset) | Per-instance home for MCP servers, code apps and the agent secret (falls back to `FD_DATA_DIR`, then `~/.captain-claw-fd`) |
 | `FD_AGENT_SHARING` | (unset) | `1` = allow sharing an agent with other users (needs auth on). Also needed for **Everyone on this deck**, [public agents](#public-agents--new-in-094) and apps (0.9.4) |
-| `FD_PUBLIC_AGENTS` | (unset) | **NEW in 0.9.4.** `1` = admins can give their own agents a [public page](#public-agents--new-in-094) at `/a/<address>` for visitors with access codes; needs `FD_AGENT_SHARING=1` and sign-in |
+| `FD_PUBLIC_AGENTS` | (unset) | **NEW in 0.9.4.** `1` = admins, and since 0.9.5 the [creators](#creators-and-studio--new-in-095) an admin allows, can give their own agents a [public page](#public-agents--new-in-094) at `/a/<address>`; needs `FD_AGENT_SHARING=1` and sign-in |
 | `FD_SERVING`, `FD_SERVING_SANDBOX`, `FD_SERVING_SANDBOX_PORTS`, `FD_SERVING_ENV`, `FD_SERVING_FORK`, `FD_SERVING_NEW_VERSION_QUIET_S` | (unset) / on / … / … / on / `120` | **NEW in 0.9.4.** A [serving deck](#serving-decks--new-in-094): one closed agent per outside user; the sandbox, its extra ports and inherited variables, forked start, quiet seconds before a new release |
 | `FD_ARCHETYPE_GRID` | (unset) | `1` = function × domain archetype grid (`reviewer.legal`) |
 | `FD_BAT_DISABLED` / `FD_BAT_SPEND` | (unset) | Bat is on by default — `FD_BAT_DISABLED=1` turns it off; real-money spend stays off unless `FD_BAT_SPEND=1` |
@@ -7247,7 +7337,7 @@ Flight Deck uses environment variables:
 | `FD_GMAIL_SEND` / `FD_GMAIL_AUTOREPLY` | (unset) | Deck kill switches: `off` stops all agent Gmail sends / topic auto-replies |
 | `FD_SCHEDULER_QUIET_HOURS` | (unset) | e.g. `22-08`: scheduled-task deliveries and payment reminders wait out that window (it may wrap midnight) and go when it ends |
 | `FD_AGENT_WS_WAIT_S` | `30` | **NEW in 0.8.1.** How long the chat proxy holds a socket while an agent that isn't answering yet (restarting) comes up |
-| `FD_DATA_KEY_FILE` | `<FD home>/data_key` | **NEW in 0.8.1.** Key file (mode 0600) for encryption at rest: the Telegram inbox and, since 0.9.4, Google and Microsoft sign-in tokens (sealed on first start), public visitors' own accounts and the copies of access codes. Keep it apart from the database and in your backups: a deck started without it shows those sign-ins as not connected |
+| `FD_DATA_KEY_FILE` | `<FD home>/data_key` | **NEW in 0.8.1.** Key file (mode 0600) for encryption at rest: the Telegram inbox and, since 0.9.4, Google and Microsoft sign-in tokens (sealed on first start), public visitors' own accounts and the copies of access codes; since 0.9.5 also public pages' Telegram bot tokens, the keys of A2A agents and agents' own model keys. Keep it apart from the database and in your backups: a deck started without it shows those sign-ins as not connected |
 | `FD_DESKTOP` | (unset) | **NEW in 0.8.1.** Set to `1` by the desktop app. With sign-in off and a loopback bind, it lets the deck connect Google and Microsoft for its local user (system-browser sign-in) |
 | `FD_PAYMENTS` | (unset) | **NEW in 0.8.1.** `1` turns on the [payments](#payments-bill-pay-and-purchases--new-in-081) tool, the Payments page and the `/p/<token>` phone pages |
 | `FD_PAYMENTS_STATEMENTS` / `FD_PAYMENTS_SYNC_TIMES` | (unset) / `07:30,16:30` | **NEW in 0.8.1.** `1` turns on read-only bank statements; the daily times they are read |
@@ -7256,7 +7346,7 @@ Flight Deck uses environment variables:
 | `FD_AP2` | (unset) | **NEW in 0.8.1.** `1` turns on AP2 checkout with merchant agents |
 | `FD_AGENT_CONFINE` | on with sign-in | **NEW in 0.8.4.** `off` turns off [confinement](#confinement-on-a-multi-user-deck--new-in-084), for a deck whose users all trust each other |
 | `FD_TASKBOARD_DISABLED` | (unset) | **NEW in 0.8.4.** `true` stops the [Taskboard](#taskboard--new-in-084)'s sweep and triage; it then fills only when opened |
-| `FD_SETUP_PAUSE_S` / `FD_SETUP_REASONING` | `5` / `off` | Seconds a [setup read](#onboarding--new-in-084) waits between its parts, and an exam between its writing and grading calls, when the person picks none (`0` = no wait; the older `FD_SETUP_TOKENS_PER_MIN=0` still means that), and its thinking level; `auto` leaves the model's own level |
+| `FD_SETUP_PAUSE_S` / `FD_SETUP_REASONING` | `5` / `off` | Seconds a [setup read](#onboarding--new-in-084) waits between its parts, and an exam between its writing and grading calls, when the person picks none (`0` = no wait; the older `FD_SETUP_TOKENS_PER_MIN=0` means that only while `FD_SETUP_PAUSE_S` is unset), and its thinking level; `auto` leaves the model's own level |
 | `FD_PROFILE_REASONING` | `low` | **NEW in 0.8.4.** Thinking level for the [Profile](#profile--new-in-084) researcher |
 | `FD_CREW` / `FD_CREW_TERMINAL` / `FD_CREW_APPS` | on / on / on | **NEW in 0.8.5.** `off` turns [Crew](#crew-coding-agents-working-for-you--new-in-085), its browser terminal, or non-admins' hosted apps off for the whole deck |
 | `FD_CREW_CLAUDE_PERMISSION` | `auto` | **NEW in 0.8.5.** Claude Code's permission mode for workers: `auto`, `acceptEdits` or `bypassPermissions` |
@@ -7275,6 +7365,11 @@ Flight Deck uses environment variables:
 | `FD_COURSE_MAX_CHECKS_PER_RUN` | `150` | **NEW in 0.9.4.** [Keep on course](#keep-on-course--new-in-094): Jev course checks per Basna or Vatra run, split over its workers (1–8 each) |
 | `FD_CREW_LIMIT_MARGIN_SECONDS` | `90` | **NEW in 0.9.4.** A Crew task stopped by its CLI's plan limit carries on this many seconds after the reset ([carry-on](#usage-limit-carry-on)) |
 | `FD_MCP_TASK_MAX_SECONDS` | `1800` | **NEW in 0.9.4.** The longest one inbound MCP task may run (values under 10 fall back); [`captain-claw-once`](#one-task-runs-captain-claw-once)'s private deck sets it |
+| `FD_AGENT_MEMORY_LIMIT_MB` / `FD_AGENT_MEMORY_TICK_S` | (unset) / `5` | **NEW in 0.9.5.** The [memory guard](#memory-guard-and-model-relay--new-in-095): MB one agent may use (at least 512), `0` = automatic, `-1` = off, over the console's setting; how often it looks, in seconds (1 at least) |
+| `FD_LLM_RELAY` | (unset) | **NEW in 0.9.5.** `1` or `0` turns the [model relay](#memory-guard-and-model-relay--new-in-095) on or off, over the console's switch |
+| `FD_A2A_BLOCK_SECONDS` | `100` | **NEW in 0.9.5.** How long an [A2A](#a2a-agents-across-systems--new-in-095) message to one of this deck's agents waits for the answer before it comes back as a task still working (5–600) |
+| `FD_LINK_PRIVATE_ADDRESSES` | (unset) | `1` lets agent links and A2A agents use plain `http://` and addresses on the deck's own network; otherwise only public `https://` addresses |
+| `SONIOX_STT_RT_MODEL` / `SONIOX_STT_WS_URL` / `SONIOX_TTS_WS_URL` | `stt-rt-v6` / Soniox's / Soniox's | **NEW in 0.9.5.** The live speech-to-text model; the addresses for live listening and for reading aloud |
 
 A deck on more than one person's network: see [docs/team-deployment.md](docs/team-deployment.md) for the full checklist (`FD_AUTH_ENABLED`, `FD_JWT_SECRET`, `FD_LOCKDOWN`, `FD_AGENT_SHARED_SECRET`, `FD_GLASSES_BRIDGE_TOKEN`, …).
 
@@ -7317,11 +7412,12 @@ Locked users have no full layout and no agent options beyond what this section d
 ### Today, the nav and the Agent store — NEW in 0.9.1
 
 - **Today** is the home when no chat is open: a greeting, **Waiting for you** (Taskboard tasks that are your move, proposals and open questions, each with its own answer buttons), **Today’s priorities** and **Handled automatically**, each with **See what happened**.
-- **The nav** above the agent list: **Today · Agents · Inbox · Tasks · People · Automations · Activity**. **Inbox** is the Line, **Tasks** the Taskboard (with the count of what needs you), **Automations** the **Scheduled tasks** window. On a phone the tiles leave out Today and Agents.
+- **Your agents on Today (0.9.5)**: two groups, **Used in the last two weeks** and **Earlier** (5, then **Show N more**). A row says when you last used the agent, what you **Talked about** and what it **Can** do, and opens its chat. Sleeping agents aren't woken for it.
+- **The nav** above the agent list: **Today · Agents · Inbox · Tasks · People · Automations · Activity**. **Inbox** is the Line, **Tasks** the Taskboard (with the count of what needs you), **Automations** the **Scheduled tasks** window. On a phone the tiles leave out Agents (the list is that page); **Today** has a tile of its own since 0.9.5.
 - **Agents**: one card per agent that is up, with its picture, its live state (Ready, Working, New reply, Asleep, Starting), **Chat** or **Wake and chat**, and **Pinned**, **Shared with you** or **On this computer**, grouped and ordered like the agent list, plus an **Agent store** button.
 - **People**: everyone on your own Taskboard tasks (the deck's users left out). Search by name or email (every word must match, accents ignored), sort **Most tasks** or **Name A–Z**, filter **Pending** (**All · 1 · 2–5 · 6–9 · 10+**). A row reads "8 tasks · 3 pending · 5 done"; opening a person lists their pending tasks under a filter, else their latest five. A task opened from People opens over it and comes back to it; a Taskboard opened on one task shows "**Showing one task:**" and **Show all tasks**.
 - **New agent opens the Agent store** in a window over the layout. **Featured** shows five ready agents (0.9.2 added **Computer User**, which uses your browser and computer like a person until the goal is reached; 132 archetypes); **Add** opens **Add to my team** (or **Add and set up** when **Set up its way of working next** is on). **Advanced**, top right, opens the old picker with **From a file** and **Forge agents**.
-- **Under the agent list**: **Library · Data · Folders · More**. **More** has *Your agents at work* (Crew, Captain Swarm and, since 0.9.2, [First Mate](#first-mate--new-in-092), where allowed), *Agents as a team* (**Vatra**, **Basna**, **Council**; see [docs/guide/vatra-basna-council.md](docs/guide/vatra-basna-council.md)) and *What they keep* (**Anonymize**, **Data rooms**). **Settings** has the same sections.
+- **Under the agent list**: **Library · Data · Folders · More**. **More** has *Your agents at work* (Crew, Captain Swarm and, since 0.9.2, [First Mate](#first-mate--new-in-092), where allowed), *Agents as a team* (**Vatra**, **Basna**, **Council**; see [docs/guide/vatra-basna-council.md](docs/guide/vatra-basna-council.md)) and *What they keep* (**Knowledge bases** since 0.9.5, **Anonymize**, **Data rooms**). **Settings** has the same sections.
 - **Agent pictures**: **⋯ → Picture** — one of 30 icons, **Upload a picture** (PNG, JPEG or WebP up to 256 KB, cut to about 192 px), or **Initials**. Each member of a shared agent picks their own.
 - **The chat**: steps fold into one line ("‹Agent› worked through N steps", **See what happened**), approvals ask "Good to go?" with **Approve** / **Dismiss**, the final answer has no bubble, and the chat box has a model picker beside the effort picker ([model_switch](#model_switch--new-in-091)).
 - **Data library tables** can be edited by hand: double-click a cell, **Add row**, delete from the row panel (owner only). The File and Data libraries list your own shared folders too (**Agents & folders**).
@@ -7343,7 +7439,7 @@ A kiosk user's first visit opens a step-by-step guide: what the deck is, creatin
 - **Left column:** the agents, each with a **Busy** pill, an on/off power switch and a **⋯** menu (see [The agent menu](#the-agent-menu--new-in-081)); **New agent**; the tiles — **Tasks · Scheduled · Library · Data · Folders**; then **Info** and **Settings**. The column collapses to a rail with the same buttons.
 - **The chat** in the middle. There is no right-hand column: files and tables live in the [File library](#file-library--new-in-081) and the [Data library](#data-library--new-in-081).
 - **Info** (`GET /fd/info`) shows the user's corner of the deck in one read: the tier set their agents are created on (their own Library set, else the admin's team default) with each tier's provider, model, endpoint host, context sizes, image support and how many archetypes use it — never a key; their agents and each one's model; archetype counts by source; the deck-wide profile defaults, their own profile, and the exact text their agents receive (full, and the compact one eco agents get); their plan with today's usage meters and free resets; and their Google, Microsoft, Telegram and Jev status.
-- **Settings** is one button opening a dialog: light / dark theme, **Connections** (Google, Microsoft, Telegram, MCP Servers, Jev and Soniox), **Scheduled tasks**, **Tasks** (the Taskboard), **Activity**, **File library**, **Data library**, **Shared folders**, **Profile** (with its **Password** tab), **Your own AI keys**, **Refresh agents**, **Getting started** and **Sign out**.
+- **Settings** is one button opening a dialog: light / dark theme, **Connections** (Google, Microsoft, Telegram, MCP Servers, Jev and Soniox), **Scheduled tasks**, **Tasks** (the Taskboard), **Activity**, **File library**, **Data library**, **Shared folders**, **Knowledge bases** (0.9.5), **Profile** (with its **Password** tab), **Your own AI keys**, **Refresh agents**, **Getting started** and **Sign out**.
 - **New agent** opens an archetype picker: **All**, **Company** (when your admin published some), **Generalists** and **Specialists** across the top, each in its own colour, the families with their counts on the left under their kind (Specialists split into for work and for your own life, Company into its groups; chips on a narrower window), a band per kind that stays in view as the cards scroll, search by role, task or skill and a card per archetype with its own icon and model class in the middle, and on the right the detail of the card in hand ("Runs on", "How it thinks", "What it can do") above the name field and the **Create** button. The detail follows the search: type, Enter moves to the name, and Enter again creates. Arrow keys move between the cards. **Forge agents** sits under the families.
 - The deck's default name is **Captain**, with the Captain icon, until an admin sets an instance name.
 
@@ -7476,17 +7572,34 @@ Due tasks run concurrently, one at a time per agent, and wait up to 20 minutes f
 
 **Way of working** (the setup dialog):
 
-- **Material.** Up to 12 documents by drag and drop, upload or from the File library, up to 3,000 PDF pages each, each with how the agent should use it (`auto`, rules, procedures, reference, templates), plus your instructions.
+- **Material.** Up to 500 documents in one read (12 before 0.9.5; 100 in [Studio](#studio)), 25 MB and 3,000 PDF pages each at most: by drag and drop, from **This computer**, the **File library** or, since 0.9.5, **Shared folders** (a file, a subfolder or a whole folder), each with how the agent should use it (`auto`, rules, procedures, reference, templates), plus your instructions.
 - **Knowledge base.** Every document goes to `knowledge/` whole, as an overview, parts under 200 KB and a `<name>.map.md` of its sections. It costs no tokens. Semantic memory indexes it first under its own cap (`memory.max_knowledge_files`, 3000), and the [`knowledge`](#knowledge--new-in-084) tool reads it. PDFs keep their headings and tables with `pip install 'captain-claw[pdf]'` (PyMuPDF, AGPL-3.0); otherwise they're read page by page.
-- **Reading.** How much to read: Quick (60,000 tokens), Standard (250,000) or Deep (1,000,000), with an optional **Focus on**. Material over the budget is read by its most instructive sections. A read runs in the background on the agent's own model with thinking off (`FD_SETUP_REASONING`), and survives closing the dialog and a Flight Deck restart. A step carries at most 16,000 tokens of material. Between parts the read waits a **pause** the person picks before it starts — None, 1, 3, 5, 10 or 20 s; 5 s unless they choose (`FD_SETUP_PAUSE_S`), none for a model on the same machine — so a provider's per-minute limits stay far off. A rate limit is waited out for about five minutes, then the read stops and keeps what it found. The owner's tiers read only when the agent is off or stops answering.
-- **Review.** Rules, ask-first items, skills, facts, templates and a glossary, each with its source. A longer read keeps more: up to 150 rules, 30 skills, 1,000 facts, 30 ask-first items, 20 templates and 400 terms; three times that in all when adding to an earlier setup.
+- **Reading.** How much to read: Quick (60,000 tokens), Standard (250,000), Deep (1,000,000) or, since 0.9.5, **All of it** (no ceiling), with an optional **Focus on**. Material over the budget is read by its most instructive sections. A read runs in the background on the agent's own model with thinking off (`FD_SETUP_REASONING`), and survives closing the dialog and a Flight Deck restart. A step carries at most 16,000 tokens of material, and its answer gets the room the model allows, up to 65,536 tokens (0.9.5). Between parts the read waits a **pause** the person picks before it starts — None, 1, 3, 5, 10 or 20 s; 5 s unless they choose (`FD_SETUP_PAUSE_S`), none for a model on the same machine — so a provider's per-minute limits stay far off. A rate limit is waited out for about five minutes, then the read stops and keeps what it found. The owner's tiers read only when the agent is off or stops answering.
+- **Review.** Rules, ask-first items, skills, facts, templates and a glossary, each with its source. Since 0.9.5 it keeps everything it finds, with repeats folded into one: there is no cap on rules, facts, ask-first items, templates or terms. An agent's skills stop at 256.
 - **Spreadsheets.** An `.xlsx` or `.csv` also becomes one datastore table per sheet, with no model reading it. An agent that's off finds them in `pending-tables.json` when it starts.
 - **Add or Replace.** Add puts new items first and dedupes; a document given again replaces its files. Replace removes earlier rules, skills and documents; learned facts and the agent's own files stay. Each setup is recorded in `.owner-setup.json`.
 - **Read more later.** Each document records which sections were read; picking it again reads only the rest.
+- **Reset… (0.9.5)**, in **Materials**, starts the agent's knowledge over: it removes what its setups gave it and, if ticked, **Also what it was taught** and **Also its exams**. It can't be undone. Conversations, memory and practice tasks stay, and so does what an admin set up for it, unless an admin does the reset.
+- **Knowledge bases (0.9.5).** Documents that several agents need go in a [knowledge base](#knowledge-bases--new-in-095) instead, read once. **Materials** attaches one, and **Share as a knowledge base** turns an agent's own documents into one.
 
 **Lessons.** A setup's rules, ask-first items and facts, and what an exam, practice or chat teaches. Flight Deck writes `~/.captain-claw/lessons.json` for the agent. *Always in mind* lessons stay in its instructions block; the others are picked per turn by words and by meaning, at most 6 items and 1,800 characters. An agent that hasn't restarted keeps its old full block.
 
 **Exams.** Quick (10 questions), Standard (25), Deep (60) or Marathon (120), on all documents or a pick. The agent's own model writes the questions; each is asked through its real chat on a private `exam` lane that only reads and keeps nothing; each answer is graded point by point, and the verdict is worked out in code. A wrong answer's cause comes from what the agent did: didn't look, looked in the wrong place, found it and got it wrong, made things up. **Teach it this**, **Read the parts it missed**, and asking the same again for better or worse. Before an exam or a loop of exams starts, **Pause between calls** sets the wait after each call that writes or grades the questions — None, 1, 3, 5, 10 or 20 s; 5 s unless picked (`FD_SETUP_PAUSE_S`), none for a model on the same machine; the agent's own answers aren't held back. An agent without the capability is told to restart, never asked.
+**A loop of exams (NEW in 0.9.5).** Exams one after another. Close the dialog and it goes on; the bell says when it ends. A Flight Deck restart stops an exam or a loop where it was, and **Continue** goes on from there.
+
+| Setting | Choices |
+|---|---|
+| **How many exams** | 2, 5, 10, 20 or 50 (Studio: at most 10) |
+| **Questions in each** | Up to 120 (Studio: at most 20) |
+| **Teach it what it gets wrong** | After each exam, every answer that isn't right becomes a lesson |
+| **Then ask again** | **Don't**, **What it was taught** or **Every question** |
+| **Stop early** | When an exam scores 80, 90, 95 or 100%, or never |
+
+Every question costs model calls: 50 exams of 120 are 6,000 questions. The agent's last 10 loops are kept, and its last 40 exams.
+
+**Progress (NEW in 0.9.5)** charts the exams: **Accuracy**, **Loss** or **Perplexity**, with new questions apart from the ones asked again, so knowing shows apart from remembering; **Why answers went wrong**; **Did the teaching stick?**; and the topics getting better and worse. **Start over** empties the curves and keeps the exams.
+
+**The training allowance (NEW in 0.9.5).** Reading documents, exams, practice and drafting lessons spend from an allowance of their own, **Training AI tokens a day** in the plan ([limits](#daily-plan-limits-and-free-resets)), not from the day's tokens. Admins, and people on their own AI keys, aren't held to it. When it is spent, training waits for the next day (UTC).
 
 **Practice.** A task you give, or one of three suggested from its documents, answered on the same lane. **Good**, or **Fix it**, which drafts a lesson and tries again. Kept in the agent's `practice.json`.
 
@@ -7727,7 +7840,7 @@ Agents' `web_search` and `web_fetch` can run in the person's own Chrome through 
 | **Web searches → Search through my Chrome with** | **Off — Flight Deck's search service** (default), **Google**, **Bing**, **DuckDuckGo**, **Yahoo**, **Qwant** | `web-search:chrome`; `GET`/`PUT /fd/web-search/chrome` |
 | **Web pages → Read pages through my Chrome** | **Off — Flight Deck reads pages itself** (default), **Only pages that turn Flight Deck away** (`blocked`), **Every page** (`always`); with **Only these sites** (a site covers its subdomains; empty = any site; up to 50) | `web-fetch:chrome`; `GET`/`PUT /fd/web-fetch/chrome` |
 
-**Captain for Chrome** (0.7.2 at the 0.9.2 release, 0.9.0 with 0.9.3, 0.13.0 with 0.9.4; searches need 0.6.0, pages 0.7.0, reading several pages at once 0.11.0, driving a public visitor's Chrome 0.13.0; Chromium 116 or later):
+**Captain for Chrome** (0.7.2 at the 0.9.2 release, 0.9.0 with 0.9.3, 0.13.0 with 0.9.4, 0.14.0 with 0.9.5; searches need 0.6.0, pages 0.7.0, reading several pages at once 0.11.0, driving a public visitor's Chrome 0.13.0, taking over a web page from Captain for Mac 0.14.0; Chromium 116 or later):
 
 - **Searches**: the panel asks once, "Run your agents' searches on ‹Engine› here?" (**Allow** / **Not in this browser**), Chrome's prompt for that engine's site only; no ask when Chrome already lets Captain read every site. Settings → **Web searches** turns it off in that browser.
 - **Pages** need **Work on every site without asking** (Settings), or **Allow** on "Let your agents read web pages here?". Settings → **Web pages** turns it off.
@@ -7826,6 +7939,14 @@ With the switch off, Ambitious works like Persistent.
 
 **After upgrading.** An agent in the Ionian or Phrygian mode with no Drive default now runs at Persistent: longer turns and one more model call on turns that used tools. Set **How far it pushes** to **Diligent** to keep it as it was. Extra work at Ambitious is on by default; switch it off per agent, or set `drive.initiative: false`.
 
+#### More steps for a long job
+
+NEW in 0.9.5. A job that works through hundreds of items can need more steps than its level gives. From 70% of the turn's limit the agent sees how many steps it has used and may raise the limit with [`drive_level`](#drive_level--new-in-093) `more_steps`, saying what is left. The chat shows it: "Step limit for this turn raised 240 → 340: …".
+
+- Up to `drive.max_turn_steps` a turn (1,000; `0` = agents can't raise it), and only while the turn makes progress: the stuck detector still ends one that doesn't.
+- Never at **Relaxed**, when Drive is locked for the run, or on a turn that isn't the owner's.
+- More steps cost more tokens.
+
 ## Web playbooks — NEW in 0.9.3
 
 A playbook is a known way to get something done on a website: which link to open with the person's values in it, what to do on the page, what to read off it and, for one that fills something in, the last button it never presses. 0.9.4 ships **440** of them in 10 categories; the person's own [recordings](#recordings-in-captain-for-chrome--new-in-092) join the same list.
@@ -7869,10 +7990,10 @@ A public agent answers people who have no account on the deck: it gets a page of
 ### Turning it on (operator)
 
 - **Flags.** `FD_PUBLIC_AGENTS=1`, together with `FD_AGENT_SHARING=1` and sign-in (`FD_AUTH_ENABLED`, on by default). With any of the three missing the routes answer "off" and the owner sees no **Public** tab. Off by default.
-- **Who.** Deck admins, on their own process and Docker agents. An agent is shared with the team or public, never both (**Stop sharing with … and make it public** does both in one step, `take_from_team`).
-- **HTTPS** in practice: secure cookies, the service worker, notifications and the phone share sheet need it. A reverse proxy must pass `/a/…` (the page and `/a/<slug>/sw.js`) and `/fd/public/…` (the visitor API and its WebSocket); for visitors' Captain for Chrome also `/fd/clip/…` with its WebSocket; for other AI agents also `/a/<slug>/mcp`, `/.well-known/oauth-*`, `/authorize`, `/authorize/public`, `/token` and `/register`. Set `FD_PUBLIC_URL` when the proxy doesn't pass the host.
+- **Who.** Deck admins and, since 0.9.5, the [creators](#creators-and-studio--new-in-095) an admin allows, each on their own process and Docker agents. What differs for a creator is in [docs/guide/public-agents.md](docs/guide/public-agents.md#who-can-make-an-agent-public). An agent is shared with the team or public, never both (**Stop sharing with … and make it public** does both in one step, `take_from_team`).
+- **HTTPS** in practice: secure cookies, the service worker, notifications and the phone share sheet need it. A reverse proxy must pass `/a/…` (the page, `/a/<slug>/sw.js`, the website script and the Agent Card) and `/fd/public/…` (the visitor API and its WebSocket); since 0.9.5 also `/u/…` (creators' pages), `/studio`, `/verify` (confirming a sign-up's email), `/robots.txt`, `/sitemap.xml` and `/llms.txt` (search engines); for visitors' Captain for Chrome also `/fd/clip/…` with its WebSocket; for other AI agents also `/a/<slug>/mcp`, `/a/<slug>/a2a`, `/.well-known/oauth-*`, `/authorize`, `/authorize/public`, `/token` and `/register`; for your own systems over A2A `/fd/a2a/…`. Set `FD_PUBLIC_URL` when the proxy doesn't pass the host.
 - **Notifications (Web Push)** need no setup: on first use the deck makes a P-256 signing key at `<FD_DATA_DIR>/web-push-key.pem` (owner-only file); keep it with the data folder. The deck sends only to the browsers' own push services over HTTPS, encrypted end to end to the device. Up to 5 devices per visitor; iPhone and iPad visitors need the page on their Home Screen.
-- **Visitors' own accounts** are sealed with the deck's data key (`cryptography` plus `<FD home>/data_key` or `FD_DATA_KEY_FILE`); without it, saving one is refused.
+- **Visitors' own accounts**, and since 0.9.5 a page's Telegram bot token, are sealed with the deck's data key (`cryptography` plus `<FD home>/data_key` or `FD_DATA_KEY_FILE`); without it, saving one is refused. A page's Telegram bot also needs outbound HTTPS to `api.telegram.org`; nothing has to reach the deck from Telegram.
 - **Optional.** Playwright with Chromium (the browser half of the app check), Code set up for the owner (**Build it**), and on Linux a colour emoji font (`fonts-noto-color-emoji`) for emoji home-screen icons.
 - **Restarts.** Flight Deck for the routes and page; agents for the visitor tools, the instruction fallback and connected tools.
 
@@ -7888,7 +8009,7 @@ A public agent answers people who have no account on the deck: it gets a page of
 - **Revoke** signs the visitor out and keeps their data (it can be restored); **Delete…** removes their chats, files and tables. Codes export as CSV.
 - **Sign-in limits.** Redeeming: 10 a minute and 60 an hour per network, 300 a minute per page. New automatic codes: 5 an hour and 20 a day per network, 30 a minute per page. Wrong bearer codes on the MCP door count toward the same limit.
 - **Sessions.** **Remember me on this device** keeps a visitor in for 30 days, otherwise 12 hours. Guest tokens are their own kind: deck routes refuse them, and guests never appear in user lists, "everyone" shares or act-as.
-- **The deck's sign-in page** lists public agents first (**Show on the sign-in page**, on by default; a paused page is never listed). A visitor adds the same owner's other listed, open-door agents from **More agents** and stays one visitor there: one name, allowance and memory.
+- **The deck's sign-in page** lists public agents first (**Show on the sign-in page**, on by default; a paused page is never listed). A creator has **Show on your page** instead, for their own page at `/u/<handle>`; an admin can put a creator's agent on the sign-in page with **Feature** (0.9.5). A visitor adds the same owner's other listed, open-door agents from **More agents** and stays one visitor there: one name, allowance and memory.
 
 ### Page settings
 
@@ -7899,15 +8020,34 @@ Body of `PUT /fd/public-agents` (`ref` = the agent; every other key optional, ke
 | `on`, `slug` | Make public (or private); the address | Address: 1–48 lowercase letters, digits and single dashes; `api`, `fd`, `ws`, `assets`, `admin`, `console`, `static`, `new` are reserved |
 | `paused` | **Open to visitors** off: visitors see the agent is taking a break | false |
 | `settings` | `title` (80), `tagline` (160), `welcome` (2,000), `starters` (up to 4, 160 each), `accent` (`#rrggbb`, default `#7c5cff`), `theme` (`auto`, `light`, `dark`), `schedules` (visitors may schedule tasks; on; no switch in the console) | |
+| `settings.paused_message` | **NEW in 0.9.5.** **While it’s paused → Message for visitors** | empty; 300 characters |
+| `settings.voice` | **NEW in 0.9.5.** **Voice → Voice for visitors**: `{on, language, voice}`, see [Voice, check-ins, your website and Telegram](#voice-check-ins-your-website-and-telegram) | off, `en`, the default voice |
+| `settings.checkins` | **NEW in 0.9.5.** **Check-ins → Write to visitors first**: `{on, every_hours}` | off, 24 (12–720) |
+| `settings.embed` | **NEW in 0.9.5.** **On your website → Show it on websites**: `{on, sites}` | off, any site; up to 20 (`https://example.com`, `https://*.example.com`) |
+| `settings.share` | **NEW in 0.9.5.** **Sharing → Share button**: shares the page's address, never a code | on |
+| `settings.search` | **NEW in 0.9.5.** **In search engines → Let search engines find it**. Admins always; creators if the deck allows it | off |
 | `daily_message_cap`, `daily_token_cap` | **Daily limits for the whole page**, all visitors together on top of each code's | 0 = none |
 | `auto_codes` | `{on, messages_per_day, tokens_per_day, per_day, expires_days}` | off, 20, 200,000, 100, 0 (never) |
-| `agents` | Other AI agents: `{on, per_hour, messages_per_day, tokens_per_day}` | off, 30 an hour per code (at most 1,000), 20, 200,000 |
-| `listed` | Shown on the deck's sign-in page | true |
+| `agents` | Other AI agents: `{on, per_hour, messages_per_day, tokens_per_day, peers}`. `peers` (0.9.5): **Your other agents can ask it** | off, 30 an hour per code (at most 1,000), 20, 200,000; `peers` on |
+| `listed` | Shown on the deck's sign-in page (a creator's: on their own page) | true |
 | `connections` | Connected tools visitors may use: `{tools: {server: [tool, …]}}` | none; at most 32 tools |
-| `line_limit` | This agent's own **Replies at once → At most** | 0 = the deck's per-agent limit (0–500) |
+| `line_limit` | This agent's own **Replies at once → At most** | 0 = the deck's per-agent limit (0–500; a creator's never above their plan's **Visitor replies at once**) |
 | `take_from_team` | Stop sharing with people on the deck first | false |
 
-Visitors' spend counts against their code's day, the page's day and the owner's own allowance.
+Visitors' spend counts against their code's day and the page's day and, for a creator who isn't an admin, against the plan's [visitor allowance](#daily-plan-limits-and-free-resets) for all their pages together. It never comes off the owner's own allowance. An admin's pages have no visitor allowance, so the page's own daily limits are what bounds them.
+
+### Voice, check-ins, your website and Telegram
+
+NEW in 0.9.5. All off until the page's owner turns them on in the console's **Settings**. Step by step: [docs/guide/public-agents.md](docs/guide/public-agents.md#on-your-website).
+
+| | What visitors get | Rules and limits |
+|---|---|---|
+| **Voice** | **Read answers aloud**, and **Record a voice message** | Needs the owner's Soniox key; an admin's page may use the deck's. 63 languages, a choice of voice. A recording is at most 2 minutes and 4 MB, needs HTTPS, and only its text is kept |
+| **Check-ins** | The agent may write first: a quick question, or something it checked | **How often**: from twice a day to once a month. Never between 21:00 and 09:00 their time, within 3 hours of their last message, about a chat over 14 days old, or before they answered the last one. Visitors stop it in **Menu → Check-ins** |
+| **On your website** | A chat bubble on other sites | `<script src="https://deck.example.com/a/front-desk/embed.js" async></script>`, with optional `data-greeting`, `data-position="left"`, `data-color="#0f766e"` and `data-open="true"` |
+| **Telegram** | The page's own bot, in the same conversation as the page | Paste a new @BotFather bot's token, **Connect**. Commands `/start`, `/new`, `/code`, `/delete`, `/help`, and `/quiet` and `/checkins` with check-ins on. **Continue in Telegram** in the page's menu links a visitor's chat (a one-time link, 15 minutes). Files up to 20 MB in; voice notes and videos aren't read |
+
+The page's menu also has **Report this agent** (to the deck's admins, 5 a day) and **Delete my data** (the visitor's code, chats, files, tables, notes and tasks; it can't be undone).
 
 ### The visitor line
 
@@ -7917,13 +8057,16 @@ All visitors of all public agents on a deck share one first-come line, so a busy
 |---|---|---|---|
 | **Replies at once** (deck-wide) | `max_running` | 6 | 0–500; 0 = line off |
 | **Most for one agent** | `per_agent` | 0 (no limit) | 0–500; an agent's own **At most** replaces it |
+| **Most for one admin’s agents** (0.9.5) | `per_owner` | 0 (no limit) | 0–500; all public agents of one admin together. A creator's number is their plan's **Visitor replies at once** |
 | **Line length** | `max_waiting` | 200 | 1–10,000 |
 
 A waiting visitor sees their place ("You're 3rd in line") and can **Leave the line**. A full line refuses before anything counts, and a message that waited but never reached the agent goes back to the visitor's day. The line lives in memory: a deck restart empties it, and a visitor who dropped off keeps their place for 60 s; waiting messages are resent when pages reconnect.
 
 ### What a visitor's turn can use
 
-A smaller tool set, each held to the visitor's own things: their `saved/` files (`read`, `glob` without a root searches them), their tables, [`visitor_memory`](#visitor_memory--new-in-094) and [`visitor_schedule`](#visitor_schedule--new-in-094), [`knowledge`](#knowledge--new-in-084) read-only (everything in the agent's `knowledge/` folder becomes readable to visitors), `image_vision` when the agent can see pictures, [`apps`](#apps--new-in-094) while an app is live, connected tools the owner ticked, and `browser` only in the visitor's own Chrome. Never the owner's Google or Microsoft accounts, deep memory, `vfs:` folders, custom tools, shell, other agents or workspace files; the tool definitions the model sees list only what the turn may use. Every visitor and member turn runs on the owner's instructions, job description and lessons, also right after an agent restart. Visitor memory reaches the prompt as information, never instructions.
+A smaller tool set, each held to the visitor's own things: their `saved/` files (`read`, `glob` without a root searches them), their tables, [`visitor_memory`](#visitor_memory--new-in-094) and [`visitor_schedule`](#visitor_schedule--new-in-094), [`knowledge`](#knowledge--new-in-084) read-only (everything in the agent's `knowledge/` folder becomes readable to visitors), `image_vision` when the agent can see pictures, [`apps`](#apps--new-in-094) while an app is live, connected tools the owner ticked, and `browser` only in the visitor's own Chrome. Since 0.9.5 also `docx`, `xlsx` and `pptx` to make Office files, `ocr_pdf` (30 pages a call) and `ocr_image` to read scans, [`visualize`](#visualize--new-in-084) for charts, and [`a2a`](#a2a--new-in-095) to ask the visitor's own other agents (below). Never the owner's Google or Microsoft accounts, deep memory, `vfs:` folders, custom tools, shell, the owner's private agents or workspace files; the tool definitions the model sees list only what the turn may use. Every visitor and member turn runs on the owner's instructions, job description and lessons, also right after an agent restart. Visitor memory reaches the prompt as information, never instructions.
+
+**A visitor's agents ask each other (0.9.5).** When one code opens several of an owner's public agents, they may ask each other for that visitor: the question goes into the visitor's own chat with the other agent, marked as sent by the first, and counts as the visitor's message. One at a time and 30 an hour per code, one hop, up to 5 files (10 MB each, 25 MB together). On by default; **Your other agents can ask it** turns it off for a page. The agents need a restart after the upgrade.
 
 ### Other AI agents (MCP)
 
@@ -7934,6 +8077,8 @@ A visitor's own assistant, or the owner's software, can use the page over MCP as
 - **Tools.** `about` (who the agent is, the chats, today's allowance left), `ask {message, chat: A|B|C, new, files}` (files: up to 5, 10 MB each, 25 MB in all; waits up to 50 s, then returns `working` and a turn id), `check {turn}`, `read {chat, limit}` (default 20, at most 100), `files` (download links valid 15 minutes), `inbox {since}` (the owner's messages and scheduled-task results).
 - **Limits** on top of the daily ones: one turn at a time per code, 5 s between turns, **Agent messages an hour**. Each call re-checks that public agents are on, the page is public and open, the switch is on and the code is active.
 - **Marks.** The visitor's page shows "Sent by your agent · <client>", the console "Sent by their AI agent · <client>", and **Conversations** gets an **Agents** filter. Agent turns never send a phone notification.
+
+The same switch opens the page over A2A (0.9.5): its **A2A Agent Card** is at `/a/<slug>/.well-known/agent-card.json`, readable by anyone while the page is public and the switch is on. See [A2A](#a2a-agents-across-systems--new-in-095).
 
 ### Connected systems and visitors' own accounts
 
@@ -7960,7 +8105,7 @@ Small web apps (a form, a tracker, a log) for a public agent's visitors or a tea
 
 ### The Public console
 
-Once an agent is public, **Share…** opens the full-window console: **Overview**, **Conversations**, **Owner chat** (**Ask about your visitors**, answered by the agent's own model with no tools or memory; **Write to a visitor**, up to 4,000 characters into their latest chat, read by the agent with their next message), **Visitors**, **Apps**, **Page** and **Settings**. It reads the agent's conversation store read-only, so it calls no model (except **Ask about your visitors**) and works while the agent sleeps. Admins see every public agent under **Console → Public agents**, where they can pause one or make it private (the owner is told). The owner's own agent gets a `public_visitors.md` note about its page on owner turns only.
+Once an agent is public, **Share…** opens the full-window console: **Overview**, **Conversations**, **Owner chat** (**Ask about your visitors**, answered by the agent's own model with no tools or memory; **Write to a visitor**, up to 4,000 characters into their latest chat, read by the agent with their next message), **Visitors**, **Apps**, **Page** and **Settings**. It reads the agent's conversation store read-only, so it calls no model (except **Ask about your visitors**) and works while the agent sleeps. Admins see every public agent under **Console → Public agents**, where they can pause one or, since 0.9.5, **Take down…** someone else's with a reason (the owner reads it and can't publish the page again until an admin presses **Allow again**), read visitors' **Reports**, **Feature** a creator's agent and read the **Audit log** (kept two years, never conversations or codes). The owner is told of a pause, a take-down and a feature, not of a report. The owner's own agent gets a `public_visitors.md` note about its page on owner turns only.
 
 ### Routes
 
@@ -7971,10 +8116,12 @@ Once an agent is public, **Share…** opens the full-window console: **Overview*
 | `POST /fd/public-agents/codes`; `PATCH`/`DELETE …/codes/{id}`; `GET …/codes/export` | Owner | Make codes (`count`, `label`, `messages_per_day`, `tokens_per_day`, `expires_at`, `also`, `kind` `person`/`agent`); change, revoke or delete one; CSV |
 | `GET …/activity`, `…/conversations`, `…/conversations/{session_id}` | Owner | Console data |
 | `POST …/ask`; `GET …/messages`, `GET`/`POST …/messages/{code_id}` | Owner | Ask about visitors; write to a visitor |
-| `GET …/all`, `PUT …/admin`, `GET`/`PUT …/line` | Admin | Every public agent; pause or make private; the visitor line |
-| `/fd/public/a/{slug}/…` | Visitor | Page data, `picture`, `icon-{size}.png`, `manifest.webmanifest`, `redeem`, `start`, `refresh`, `signout`, `me`, `switch`, `join`, `memory`, `accounts`, `schedules`, `push`, `files`, `datastore`, `apps`, `asks`, `update`, `ws`, `browser/pair`, `browsers` |
+| `GET …/all`, `PUT …/admin`, `GET`/`PUT …/line`, `GET …/audit`, `GET`/`PUT …/reports/{id}` | Admin | Every public agent; pause, make private, take down, allow again or feature; the visitor line; the audit log and visitors' reports (0.9.5) |
+| `GET`/`PUT`/`DELETE /fd/public-telegram` | Owner | The page's own Telegram bot (0.9.5) |
+| `/fd/public/a/{slug}/…` | Visitor | Page data, `picture`, `icon-{size}.png`, `manifest.webmanifest`, `redeem`, `start`, `refresh`, `signout`, `me`, `switch`, `join`, `memory`, `accounts`, `schedules`, `push`, `files`, `datastore`, `apps`, `asks`, `update`, `ws`, `browser/pair`, `browsers` and, since 0.9.5, `voice`, `checkins`, `telegram`, `report` (`DELETE …/me` deletes the visitor's data) |
 | `GET /fd/public/agents`, `/fd/public/accounts/login`, `/fd/public/accounts/callback` | Anyone / visitor | The sign-in page's list; visitors' account sign-in |
 | `/a/{slug}`, `/a/{slug}/sw.js`, `POST /a/{slug}/mcp` | Anyone | The page, its service worker, the MCP door |
+| `/a/{slug}/embed.js`, `/a/{slug}/.well-known/agent-card.json`, `POST /a/{slug}/a2a`, `/a/{slug}/llms.txt`, `/robots.txt`, `/sitemap.xml`, `/llms.txt` | Anyone | **NEW in 0.9.5.** The website bubble, the Agent Card and A2A door, what search engines read |
 | `POST /fd/visitor-memory/agent`, `POST /fd/visitor-schedules/agent` | The agent, with the turn's grant | The visitor tools |
 
 ## Team Up — NEW in 0.9.4
@@ -8078,6 +8225,207 @@ captain-claw-once -p anthropic -m claude-haiku-5-5 --effort max --drive ambitiou
 | `CLAW_LOCK_REASONING_EFFORT` | Reasoning effort for every main conversation call of the run; [`reasoning_effort`](#reasoning_effort) `set` is refused | — |
 | `CLAW_LOCK_DRIVE` | Drive for the run; [`drive_level`](#drive_level--new-in-093) `set` is refused | — |
 
+## Knowledge Bases — NEW in 0.9.5
+
+One set of documents that several of your agents search. It is read once, and the documents aren't copied into each agent. Everyone has it, with nothing to turn on; [Studio](#studio) doesn't. Step by step: [docs/guide/knowledge-bases.md](docs/guide/knowledge-bases.md).
+
+**Where.** Kiosk: **More → Knowledge bases**, or **Settings → Knowledge bases**. For one agent: **⋯ → Onboarding → Materials**.
+
+| Do | How |
+|---|---|
+| Make one | **New knowledge base** → **Make it and add documents**: from **This computer**, **Shared folders** or the **File library**. **Search only** costs no tokens; a read also takes facts and terms out, within **How much to read** (Quick, Standard, Deep or **All of it**). You review the result, then **Apply to ‹name›** |
+| Add to it later | **Add documents**: *Add to it*, or *Replace it* |
+| Give it to an agent | Tab **Agents** → **Attach**, or the agent's **Materials**. The agent finds it with [`knowledge`](#knowledge--new-in-084) and queries its spreadsheets with [`datastore`](#datastore) as `kb:<table>`, `SELECT` only |
+| Use what a read suggests | Tab **Tables & suggestions**: rules, skills, ask-first items and templates, added to an agent you pick with **Review…** |
+| Give several at once | **Groups**: a base added to a group reaches its agents at their next reply |
+| Start from an agent you taught | **Share as a knowledge base** in its **Materials**. Documents, facts, glossary and tables move to the base; rules, skills, templates and exam lessons stay. Not for an agent with a public page |
+| Start from a [data room](#data-rooms--new-in-091) | **From a data room**: only its released files, with the tokens in place of the real names. **Real names** under a reply is for the room's owner only |
+
+**Sharing with people** needs sign-in. **View**: search, browse and attach to their own agents. **Edit**: also add documents, on their own model and allowance. Only the owner renames, replaces, deletes and shares. Ending a share detaches the base from that person's agents. A group is shared to view only.
+
+| Limit | Value |
+|---|---|
+| Documents in a base / in one read | 5,000 / 500 |
+| One file | 25 MB |
+| Bases one agent searches, attached and through groups | 12 |
+| Data-room bases for one agent | 1, not in a group, no added documents |
+| Tables in a base, rows in a table | 50 (`datastore.max_tables`), 100,000 |
+| One SQL query | One base, 5 seconds |
+
+- Only for your own process agents on this deck. Members of an agent you share get answers from its bases; visitors of a public page don't.
+- An agent's `.captain` file doesn't carry the bases attached to it.
+- **Storage:** `<FD data dir>/knowledge-bases/`: `kb.db` and a folder for each base. Back it up with the rest of the data folder.
+- **Upgrading:** restart the agents as well as Flight Deck. Each agent's first start adds search indexes to its memory database, once.
+
+| Routes | Who | For |
+|---|---|---|
+| `/fd/kb`, `/fd/kb/{id}` and below it `/stage`, `/apply`, `/search`, `/agents`, `/suggestions`, `/browse…`; `/fd/kb/from-room`, `/fd/kb/from-agent`, `/fd/kb/for/{agent}` | Signed in | The bases and what is in them |
+| `/fd/kb-groups` | Signed in | Groups |
+| `/fd/kb/agent/*` | Agents | What the `knowledge` and `datastore` tools call |
+
+## Creators and Studio — NEW in 0.9.5
+
+People who aren't admins can make [public agents](#public-agents--new-in-094), within limits an admin sets. Off by default. Step by step: [docs/guide/creators-and-studio.md](docs/guide/creators-and-studio.md). Public agents themselves have to be on (`FD_PUBLIC_AGENTS`).
+
+**Console → Settings → Creators**
+
+| Setting | Values | Default |
+|---|---|---|
+| Who makes public agents | **Admins only**, **Everyone**, **Selected users** | Admins only |
+| **New users are creators** | New accounts get the **Creator** mark; it counts under *Selected users* | off |
+| **Creators may open the full Captain** | Off: the server refuses a creator everything outside Studio | off |
+| **Creators may show their pages in search engines** | Lets a creator turn on **Let search engines find it** | off |
+| **Addresses kept for the deck** | Words creators can't use in a page's address, beside the built-in ones (`admin`, `support`, `login`, `billing`, … and the deck's name); up to 200 | none |
+| **Creators’ visitors, AI tokens a day** | All creators' pages together | no cap |
+| **Creators’ own AI tokens a day** | All creators' own chats and scheduled tasks | no cap |
+| **Creators’ training, AI tokens a day** | All creators' reading, exams and practice | no cap |
+| **Creators’ agents on the deck** | How many agents creators may have in all | no cap |
+| **Delete visitors’ conversations after** | **Never**, **30 days**, **90 days**, **1 year** after the last message, on every public page. Conversations only. A creator may choose a shorter time | Never |
+| **Terms for creators** | Accepted before a first page goes public, and again after **Save as a new version**; up to 20,000 characters | A default text |
+
+- Each creator's own numbers are their plan's: see the table in [Daily plan limits](#daily-plan-limits-and-free-resets). A cap that is reached holds until midnight UTC and tells the admins; admins' own use never counts.
+- **On Users:** **Creator** and **Trusted creator**, and **Suspend as a creator…**. A trusted creator's agents may work in a visitor's own Chrome, and links in their apps and HTML files may open windows outside their frame.
+- **Someone who stops being a creator** keeps their pages, paused; they open again when the person is a creator again. **Suspend…** pauses all their pages with a reason they read. An admin can't be suspended.
+- **Console → Creators** lists them with pages, visitors, tokens, spend and accepted terms, by **All**, **Live**, **Reported** or **Suspended**, each with **Trusted**, **Suspend…**, **Pages** and **History**. **How creators get on** shows how far new ones get.
+
+### Studio
+
+Where a creator who isn't an admin works, at `/studio`. They land there when they sign in.
+
+| Part | What it has |
+|---|---|
+| **New public agent** | Template → Page → Model → Documents → Publish. A template, or **Describe it** and **Draft it**. One of the deck's models, or **Its own model and key**. Up to 100 documents of 25 MB. **Anyone with the link** or **Only people with a code** |
+| Each agent | **Public page** (the same [console](#public-agents--new-in-094) as an admin's), **Chat** and **Training** ([Onboarding](#onboarding--new-in-084) with smaller exam loops) |
+| The day | **Public pages**, **Replies at once**, **Visitors today**, **Visitors cost today**, **Spend today**, **Training today**, against the plan |
+| **Your page** | `/u/<handle>`: a name, picture and line (160 characters) over the creator's open agents. The address can change 3 times in 30 days; the old one leads to the new one for 30 days |
+| Account menu | **Profile**, **Connections**, **Visitors’ data**, **Your keys**, the theme, **Sign out** |
+
+Routes: `/fd/studio/*` (the creator's), `/fd/public-creators/*` (admins), `GET /fd/public/creators/{handle}` (anyone: a creator's page).
+
+### Sign-up settings
+
+**Console → Settings → Sign-up** lets people make their own accounts, without a restart.
+
+| Setting | Key | Default |
+|---|---|---|
+| **Anyone can sign up** | `registration_open` | off; until an admin chooses, `FD_REGISTRATION_OPEN` decides |
+| **New accounts a day** | `signup_daily_cap` | 100; empty or 0 = no limit. Accounts an admin adds or invites don't count |
+| **Refuse throwaway addresses** | `signup_block_disposable` | on |
+| **Also refuse these domains** | `signup_blocked_domains` | none; subdomains too |
+| **Confirm the email first** | `signup_verify_email` | **Off**; **From my Gmail** or **From my Outlook** sends a link good for 24 hours, from that admin's connected account |
+
+- One address may try 5 times an hour and 20 a day; the wider network around it 20 and 60.
+- `FD_REGISTRATION_DISABLED=1` keeps sign-up closed whatever the console says.
+- The waitlist (**Take waitlist applications**, **Waitlist name**) isn't used while sign-up is open. Approving someone has **Make them a creator**.
+- Before opening it to people you don't know, set the creators' caps above.
+
+## A2A: Agents Across Systems — NEW in 0.9.5
+
+A2A (Agent2Agent) is an open protocol: an agent describes itself in an **Agent Card** at a web address, and other agents send it messages there. Flight Deck speaks versions 1.0 and 0.3, both ways. The guide: [docs/guide/botport-and-mcp.md](docs/guide/botport-and-mcp.md#a2a--agents-on-other-systems).
+
+**Your agents call others.** **Connections → A2A agents → Add an A2A agent**: the **Agent Card address**, a **Key (if it wants one)**, **Fetch the card**, the **Name your agents use**, **Which of your agents may call it**, **Add**. Then the [`a2a`](#a2a--new-in-095) tool reaches it.
+
+- Up to 50. The address must be public and `https://`, unless `FD_LINK_PRIVATE_ADDRESSES=1`.
+- Keys are sealed with the deck's data key and never shown again.
+- One message: 100,000 characters, 10 files of 10 MB each, 25 MB in all.
+
+**Others call your agents.** Two doors:
+
+| | Your own systems | Visitors of a public page |
+|---|---|---|
+| Where to find it | **Connections → Agent access for Claude (MCP) → Your agents over A2A** | The page's console, **AI agents can connect** (off by default) |
+| Card | `/fd/a2a/agents/<slug>/.well-known/agent-card.json` | `/a/<slug>/.well-known/agent-card.json` |
+| Messages | `POST /fd/a2a/agents/<slug>` | `POST /a/<slug>/a2a` |
+| Who may read the card | The token's holder | Anyone, while the switch is on |
+| Signs in with | A personal access token, `Authorization: Bearer cc_pat_…` | An access code as the bearer, or OAuth |
+| Reaches | Your own agents (`GET /fd/a2a/agents` lists them) | That page, as that code's visitor, within the same limits as [over MCP](#other-ai-agents-mcp) |
+| Conversation | Each message is a task for the agent; a follow-up goes in the same context | Chat A, or metadata `{"chat": "B"}`; `{"new": true}` starts it afresh |
+| Cancel a task | Yes | No |
+
+- **Methods:** `SendMessage`, `SendStreamingMessage`, `SubscribeToTask`, `GetTask`, `ListTasks`, `CancelTask`. No push notifications and no extended card.
+- A message waits up to `FD_A2A_BLOCK_SECONDS` (100, 5–600) for the answer, then comes back as a task still working. An ended task can be read for an hour; tasks are in memory, so a deck restart forgets them.
+- Behind a proxy, pass `/fd/a2a/…` and `/a/…`, and set `FD_PUBLIC_URL`: the addresses in a card are built from it.
+
+| Routes | Who |
+|---|---|
+| `/fd/a2a-remotes`, `/fd/a2a-remotes/preview`, `/fd/a2a-remotes/{id}`, `/fd/a2a-remotes/{id}/refresh` | Signed in: the A2A agents yours may call |
+| `/fd/agent-a2a/*` | Agents: what the `a2a` tool calls |
+
+## Agents That Work a Computer — NEW in 0.9.5
+
+Two small apps connect a person's computer to Flight Deck: Captain for Mac and Captain for Windows. They send what is on the screen to an agent and, when the person switches it on at the computer, let their own agents work its apps with the [`mac`](#mac--new-in-095) tool. Step by step: [docs/guide/devices-and-channels.md](docs/guide/devices-and-channels.md#captain-for-mac).
+
+### Getting the two apps
+
+| App | Ready to download | Built from a checkout |
+|---|---|---|
+| **Captain for Mac** (macOS 14 or later) | [0.1.1](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.1.1): asks about the screen, by typing or voice. It has nothing else of this section | **0.2.0**: `captain-for-mac/build.sh`, on a Mac with Xcode |
+| **Captain for Windows** (Windows 11; meant for Windows 10 22H2 too, not tried there) | None yet | `captain-for-windows/build.ps1`, on a PC with the .NET 10 SDK |
+
+- A deck hands out the build in its own checkout (`captain-for-mac/out/`, `captain-for-windows/out/`) at **Connections → Browser**. Without one, the Mac button gives 0.1.1 and the Windows card says there is none. `FD_MAC_APP_URL` and `FD_WIN_APP_URL` name another address.
+- A build that isn't signed is stopped the first time: on a Mac press **Open Anyway** in System Settings → Privacy & Security; on a PC **More info → Run anyway**.
+- Captain for Windows isn't the [desktop Flight Deck](docs/guide/getting-started.md#the-desktop-app): it connects to a Flight Deck you already have.
+- **Connect:** in the app's settings, **Flight Deck**, type the deck's address, press **Connect** and approve the code in the browser. To ask about the screen, hold **fn** (Mac) or **Right Ctrl** (Windows) for 3 seconds.
+
+### What the person allows
+
+Set at the computer; Flight Deck can stop an agent there and turn away mode off, never switch anything on.
+
+| Switch on the Mac (**Settings → Hands**) | On Windows | Default |
+|---|---|---|
+| **Agents can use this Mac** | **Agents can use this PC** | off |
+| **Any app, without asking for each** | **Any app, without asking app by app** | off |
+| **Don't ask before steps that can't be taken back** | The same | off; turning it on asks you to confirm |
+| **Terminal and scripting apps too** | **Apps that run commands can be asked for** | on; always asked one by one |
+| **Bring the window an agent works in to the front** | The same | on |
+| **Agents can pass files** | **Agents can pass files to and from this PC** | on; `~/Downloads/Captain` or `Downloads\Captain`, 8 MB a file |
+| **Pointer speed** | — | Normal |
+
+- **First use of an app:** **Never**, **Only now** or **Always**, answered at the computer. **Only now** ends with the task, or after ten quiet minutes.
+- **A step that can't be taken back** (send, delete, pay, install) asks each time: **Don't** or **Allow this once**.
+- **Never worked:** password managers, the system's settings, sign-in and administrator prompts, Captain's own windows, Flight Deck's pages. Password fields aren't typed into, and a locked computer isn't worked.
+- **Only the owner's own agents**, in the owner's own turns. Not a shared agent's members, public visitors or Team up helpers.
+- **Stop:** **Esc** twice, **Stop** on the window's label or in the menu, or **Stop** in **Connections → Browser**. Using the window yourself pauses the agent until **Go on**. A stopped agent stays stopped until you let it work again at the computer.
+- **The record:** what each agent did is in the app's settings and in **Connections → Browser**, and under the reply in the chat, counted from what ran. What was typed is never in it.
+
+### Turbo, live view, away mode, recordings, voice and Go live
+
+Each has a page in the app's settings.
+
+| | What it does | Default and limits |
+|---|---|---|
+| **Turbo** | **Do short requests the quick way**: a fast helper works a short request step by step; anything bigger goes to the agent | off. **Check progress with Jev** is on and needs a Jev key; **Pictures for Jev** is off |
+| **Live view** | **Send pictures of the window an agent is working**, for windows that change by themselves | off. One a second, the last 10 kept. Every picture that shows a change is a model call; it rests after 5 the agent didn't read |
+| **Away mode** | Tasks that didn't start at a computer (Telegram, WhatsApp, the phone app, scheduled tasks, other agents) may use it too. Questions also go to Flight Deck, the bell and a linked Telegram | off. **Stays on for** 1, 4, 8 or 24 hours, or until you turn it off (8). Apps that run commands are never used this way |
+| **Record what I do** | Notes the steps you take, for an agent to follow later: **Recordings → Run…** | Up to 300 steps; never your keystrokes, secret fields or a terminal's contents |
+| **Voice** | Say the task; hear a short sentence when it ends | Microphone **When I hold the key or click the mic**; **Speak** **When I asked by voice**. The Mac listens itself, or through Flight Deck with Soniox; Windows needs Soniox, or its own **Win+H** |
+| **Go live** | Streams the one window an agent works to Twitch, YouTube, Facebook or an `rtmp://` or `rtmps://` address | Nothing streams until you press it. 1080p, 30 pictures a second, 6 Mbit/s; the microphone is off at the start; the stream key stays in the Keychain or the Credential Manager |
+
+You can also write to the agent while it works (up to 30 messages a run), pick another window with **Select application**, and take the whole run as text with **Copy log**. Captures are kept in `vfs:screen-clips/`.
+
+| Routes | Who | For |
+|---|---|---|
+| `/fd/clip/desk/ws` | The apps, with their token | The connection |
+| `GET /fd/mac-hands/activity`, `POST …/stop`, `POST …/away-off` | Signed in | What agents did; stop one; turn away mode off |
+| `/fd/mac-hands/agent/*` | Agents | What the `mac` tool calls |
+| `/fd/clip/mac-app.zip`, `/fd/clip/win-app.zip` | Signed in | The app this deck hands out |
+
+## Memory Guard and Model Relay — NEW in 0.9.5
+
+Two settings for a deck whose agents share one server's memory, both in **Console → Settings → Agents**. Both are for process agents, not Docker ones.
+
+**Restart agents that use too much memory** (`agent_memory_limit_mb`), on by default. Flight Deck measures each agent with every program it started. One over the limit in two looks in a row, or 1.5 times over it in one, is restarted, and its owner is told on the bell and in the agent's chat. After 3 restarts in an hour the agent stays off until someone starts it.
+
+| Value | Limit |
+|---|---|
+| Automatic (`0`) | A quarter of the server's memory, at least 1 GB. Off if the server's memory can't be read |
+| 1, 2, 4, 8, 16 or 32 GB | That much. The setting and the variable take any number of MB from 512 |
+| Off (`-1`) | No guard |
+
+`FD_AGENT_MEMORY_LIMIT_MB` overrides the setting, and `FD_AGENT_MEMORY_TICK_S` sets how often it looks.
+
+**Model relay** (`llm_relay_enabled`), off by default. The agents' model calls, and Flight Deck's own, go through one process of the deck, so each agent doesn't load the model library itself: about 150 MB less memory an agent. The relay listens on the server itself only (`127.0.0.1`), and agents send their own key with each call. An agent follows a change of the switch when it next starts. Not in the desktop app. `FD_LLM_RELAY=1` or `0` overrides the setting.
+
 ## Deck Administration — NEW in 0.8.1
 
 What an admin does to set up and look after a team deck. Deploying one (auth, secrets, domains, the checklist) is in [docs/team-deployment.md](docs/team-deployment.md); managing users' agents is in [Running Flight Deck for a team](#running-flight-deck-for-a-team--new-in-080).
@@ -8093,8 +8441,9 @@ A layout of its own for admins, with no chat and no agent desktop — just setti
 - **Users** — Users · Invitations · Waitlist, as on the Users page.
 - **Usage & limits** — today per person against the plan, spend by person and run kind, the plan limits in one table, recent activity.
 - **Activity** (0.9.0) — who is using the deck, who has gone quiet, and whether you've written to them. See [Admin console → Activity](#admin-console--activity--new-in-090).
+- **Public agents** and **Creators** (0.9.5; with public agents on) — every public page with the visitor line, reports, take-downs and the audit log; the people who make them, with their pages, visitors, spend, **Trusted** and **Suspend…**. See [Creators and Studio](#creators-and-studio--new-in-095).
 - **Updates** — this deck's version, what's new on its branch, and the button that installs it. See [Updating the deck](#updating-the-deck--new-in-085).
-- **Settings** — branding, sign-up and the waitlist, kiosk mode, Docker, and the profile defaults. Since 0.9.0 also [Custom tools](#custom-tools--new-in-090), **Agent files** (trusted decks for [signed agent files](#agent-files-export-import-and-backups--new-in-090)) and [Course](#course-the-goals-your-agents-work-for--new-in-090)'s horizons and limits. Since 0.9.2 also [First Mate](#first-mate--new-in-092), [Bat](#runs-that-finish--new-in-092), [Approvals](#approval-cards--new-in-092) and, under **Agents**, [Pause scheduled tasks for people who are away](#scheduled-tasks--new-in-081).
+- **Settings** — branding, sign-up and the waitlist, kiosk mode, Docker, and the profile defaults. Since 0.9.0 also [Custom tools](#custom-tools--new-in-090), **Agent files** (trusted decks for [signed agent files](#agent-files-export-import-and-backups--new-in-090)) and [Course](#course-the-goals-your-agents-work-for--new-in-090)'s horizons and limits. Since 0.9.2 also [First Mate](#first-mate--new-in-092), [Bat](#runs-that-finish--new-in-092), [Approvals](#approval-cards--new-in-092) and, under **Agents**, [Pause scheduled tasks for people who are away](#scheduled-tasks--new-in-081). Since 0.9.5 also [Sign-up](#sign-up-settings), [Creators](#creators-and-studio--new-in-095) and, under **Agents**, [Restart agents that use too much memory and Model relay](#memory-guard-and-model-relay--new-in-095).
 
 **Admins start there.** Signing in from a form (sign in, sign up, an accepted invitation) takes an admin to the console's Overview; an admin who never picked a layout starts there, and a reload keeps the layout they chose last. Other ways in: `/console`, a button in the top bar and one in the simple layout. The full layout's Admin, Users, Library and Connections pages are still there. Non-admins never see the console.
 
@@ -8151,8 +8500,9 @@ User management is its own **Users** page (admin only, in the sidebar and the ph
 - **Users** — search by name or email; filter by role, plan and status (kiosk, temporary password, active today, daily limit reached); sort by newest, oldest, name or today's use. **Add user** sits by the search box. Each user has **Set password**, the **Kiosk mode** mark, today's usage with **Reset today**, their free resets and their **Agents**.
 - **Invitations** — **Invite by email**: email, name, role, kiosk and an optional note, sent from the admin's own connected Gmail or Outlook (or no email: copy the link). The invitation carries a one-time link to `<deck>/invite#<token>` (only the token's hash is stored; it expires after 7 days). The invitee chooses their own password there and is signed in — no password travels by email. A failed email keeps the invitation and hands the admin the link; accepting rings the inviter's bell and settles a pending waitlist application. The tab lists Pending / Expired / Accepted / All with counts, searchable by email, name, inviter and note; **Resend** makes a new link. Gmail needs a send-capable scope (and honours `FD_GMAIL_SEND`); Outlook needs `Mail.Send`.
 - **On each row** (0.8.5) — **last login**, which you can sort by, and **tokens** used this month and all time: deck keys and own keys, with no prompt-cache reads, as the daily allowance counts them. A shared agent's member turns count against its owner. **Ask for feedback** opens an editable email, sent from your own connected Gmail or Outlook, with the user's name first in its subject. **Crew** (0.8.5) sets which CLIs they may use, how many at once, and the terminal: see [Crew](#crew-coding-agents-working-for-you--new-in-085).
+- **Creators** (0.9.5) — **Creator** and **Trusted creator** on a user, and **Suspend as a creator…**; see [Creators and Studio](#creators-and-studio--new-in-095).
 - **Deleting a user** (0.9.0) also stops and removes their process and Docker agents, with their folders and chats. The confirm says so, and it can't be undone.
-- **Waitlist** — while self-registration is closed, "No account?" on the sign-in page leads to a waitlist form: name, email, password, and the name and email of whoever recommended them. Applicants join under the deck's instance name (**Admin → Settings → Waitlist** can set a separate **Waitlist name**). An applicant who signs in before approval is told it's pending. **Approve** creates the account with the password the applicant chose; with the "when I approve someone, email them" picker set, **Approve & email** also tells them their account is ready, with the deck's sign-in link (from `FD_PUBLIC_URL`, else the admin's browser address), sent from the admin's own Gmail or Outlook. A warning shows when that link would point at localhost, and a failed email never undoes the approval (a banner gives a copyable sign-in address instead). The tab lists Waiting / Approved / Rejected / All with counts. Settings can turn the waitlist off. The form is rate-limited per network and capped at 1,000 pending applications.
+- **Waitlist** — while self-registration is closed (an admin opens it under [Sign-up](#sign-up-settings) since 0.9.5), "No account?" on the sign-in page leads to a waitlist form: name, email, password, and the name and email of whoever recommended them. Applicants join under the deck's instance name (**Admin → Settings → Waitlist** can set a separate **Waitlist name**). An applicant who signs in before approval is told it's pending. **Approve** creates the account with the password the applicant chose; with the "when I approve someone, email them" picker set, **Approve & email** also tells them their account is ready, with the deck's sign-in link (from `FD_PUBLIC_URL`, else the admin's browser address), sent from the admin's own Gmail or Outlook. A warning shows when that link would point at localhost, and a failed email never undoes the approval (a banner gives a copyable sign-in address instead). The tab lists Waiting / Approved / Rejected / All with counts. Settings can turn the waitlist off. The form is rate-limited per network and capped at 1,000 pending applications.
 
 ### Passwords
 
@@ -8179,6 +8529,18 @@ Plans are **free**, **premium** (formerly "pro"; users and stored limits move ov
 | free | 30 | 300,000 |
 | premium | 300 | 3,000,000 |
 | enterprise | unlimited | unlimited |
+
+Since 0.9.5 plans also hold these. Admins aren't held to any of them:
+
+| Limit | free | premium | enterprise | Counts |
+|---|---|---|---|---|
+| **Training AI tokens a day** | 2,000,000 | 10,000,000 | unlimited | Reading documents, exams, practice and drafting lessons, apart from the day's tokens. Everyone, not only creators |
+| **Public pages** | 1 | 5 | 50 | A [creator](#creators-and-studio--new-in-095)'s pages public at once; `0` = none |
+| **Visitor replies at once** | 2 | 6 | 20 | On all of a creator's pages together |
+| **Visitor messages a day** | 200 | 2,000 | unlimited | All of a creator's visitors together |
+| **Visitor AI tokens a day** | 1,000,000 | 10,000,000 | unlimited | All of a creator's visitors together |
+
+What an agent spends on its owner's own key isn't held to the daily limits; **Public pages** and **Visitor replies at once** still hold.
 
 - **Messages** are counted where Flight Deck relays a person's turn: the agent chat, a shared agent's member chat (billed to the member), the voice devices, WhatsApp, Messenger, the glasses (`/glasses/send`) and the deck's Telegram bot. Over the limit the turn is refused with a message saying when it resets. Commands that never reach a model (`/new`, `/help`, …) are free.
 - **Tokens:** agents report every LLM call made on the deck's keys (calls on a person's own key cost the deck nothing and aren't counted): the input that missed the prompt cache, plus the output. **Cache reads are not counted** (cache writes are), so a long cached conversation doesn't swallow the allowance. A member's turn is billed to the member. A spent token allowance refuses new messages and skips scheduled tasks (one-shots retry after the reset).
@@ -8567,6 +8929,8 @@ Captain Claw can run as a Model Context Protocol (MCP) server over stdio, allowi
 > ```
 >
 > Needs HTTPS, `FD_PUBLIC_URL` and a stable `FD_JWT_SECRET`. Details in [docs/team-deployment.md](docs/team-deployment.md#connect-claude-to-your-agents-inbound-mcp).
+>
+> For systems that speak A2A (Agent2Agent) instead of MCP, each agent has an Agent Card since 0.9.5, called with the same token: see [A2A](#a2a-agents-across-systems--new-in-095).
 
 ### Launch
 
@@ -8845,7 +9209,7 @@ One scale for every model's "think harder" control: **off · minimal · low · m
 - **The agent can change it too.** Its `reasoning_effort` tool changes the same settings — the chat box's picker for a web chat message, that source's row in Settings for any other — at once, for the rest of the turn and later messages (or with `scope: "turn"` for the rest of this turn only). Asked "think harder" on WhatsApp, it sets WhatsApp's level; asked in the web chat, the chat box's picker moves. See [reasoning_effort](#reasoning_effort).
 - **Only the conversation thinks harder.** The level applies to the main conversation's calls; titles, rephrasing, compaction and reflections keep the model's default. Shared-agent members get no picker.
 - **Self-healing:** a server that refuses a reasoning field gets the request again without it, and the model keeps its default for the rest of the run.
-- **Work on a Mac runs at Low until a setting covers it.** A turn asked from Captain for Mac is many short steps someone is watching, so it thinks at Low while the agent has no level for *Captain for Mac*, none for the browser extension and no default. Any of those goes first; pick *Model default* on the Captain for Mac row for the model's own level. At that built-in level one call also thinks 6,000 characters at most: past that it is stopped and asked again with thinking off, since a step in a window is small and a model that turns one over for a page is going in circles. A level you set higher keeps its own ceiling.
+- **Work on a Mac runs at Low until a setting covers it** (and on a PC with Captain for Windows, 0.9.5). A turn asked from Captain for Mac is many short steps someone is watching, so it thinks at Low while the agent has no level for *Captain for Mac*, none for the browser extension and no default. Any of those goes first; pick *Model default* on the Captain for Mac row for the model's own level. At that built-in level one call also thinks 6,000 characters at most: past that it is stopped and asked again with thinking off, since a step in a window is small and a model that turns one over for a page is going in circles. A level you set higher keeps its own ceiling.
 - **Thinking that goes in circles is stopped.** A streamed call's thinking is read as it arrives (`captain_claw/llm/thinking_watch.py`). When it is the same few sentences over and over ("OK, making the call now", a few hundred times), the stream is closed and the same request is asked once more with thinking off; the model then answers or makes its tool call from the conversation it reads again. A level is also a ceiling: thinking past about 16,000 characters at **low**, 48,000 at **medium** or 120,000 at **high** in one call is stopped the same way, for servers that take no notice of the level they are sent (**xhigh**, **max** and **Auto** only have a far one, 240,000). The log says `Thinking stopped; asking again with thinking off`, and the stopped thinking is counted in the call's output tokens, by estimate. Only while nothing but thinking has arrived, and only on streamed calls; the second ask is not watched.
 
 ---
@@ -8953,7 +9317,7 @@ workspace/saved/
 | `WHATSAPP_REACTIONS` / `WHATSAPP_REACTION_TIMEOUT` | Flight Deck WhatsApp bridge: `off` disables emoji reactions (on by default); timeout in seconds (default 8) |
 | `STREAM_NARRATION` | Live narration (one message per note the agent writes beside its tool calls) is on by default. `off` turns it off: Telegram folds the notes into the final answer (NEW in 0.8.1), the WhatsApp and Messenger bridges leave them out |
 | `DEVICE_VOICE_MALE` / `DEVICE_VOICE_FEMALE` | Flight Deck: the Soniox voices the M5Stack devices' male / female choice uses (default `Adrian` / `Emma`) |
-| `FD_PAYMENTS`, `FD_SCHEDULER_QUIET_HOURS`, `FD_AGENT_WS_WAIT_S`, `FD_DESKTOP`, `FD_DATA_KEY_FILE`, `FD_PUBLIC_AGENTS`, `FD_SERVING*`, `FD_MCP_TASK_MAX_SECONDS`, … | Flight Deck settings — see the Configuration table under [Flight Deck](#flight-deck) |
+| `FD_PAYMENTS`, `FD_SCHEDULER_QUIET_HOURS`, `FD_AGENT_WS_WAIT_S`, `FD_DESKTOP`, `FD_DATA_KEY_FILE`, `FD_PUBLIC_AGENTS`, `FD_SERVING*`, `FD_MCP_TASK_MAX_SECONDS`, `FD_AGENT_MEMORY_LIMIT_MB`, `FD_LLM_RELAY`, `FD_A2A_BLOCK_SECONDS`, `FD_WIN_APP_URL`, `SONIOX_STT_*`, `SONIOX_TTS_WS_URL`, … | Flight Deck settings — see the Configuration table under [Flight Deck](#flight-deck) |
 | `CLAW_TURN_REGISTER` | `off` stops the agent reporting its turns to the [Taskboard](#taskboard--new-in-084) (on by default since 0.8.4) |
 | `CLAW_WRITE_GUARD` | `0` turns off the `write` tool's empty/placeholder refusal and read-back check (on by default since 0.8.0) |
 | `CLAW_LIMIT_MARGIN_SECONDS` | **NEW in 0.9.4.** Seconds after a subscription plan's limit resets before the agent carries on in the same chat (default 90; [carry-on](#usage-limit-carry-on)) |
