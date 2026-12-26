@@ -311,7 +311,7 @@ Run Captain Claw:
 docker run -d -p 23080:23080 \
   -v $(pwd)/config.yaml:/app/config.yaml:ro \
   -v $(pwd)/.env:/app/.env:ro \
-  -v $(pwd)/docker-data/home-config:/root/.captain-claw \
+  -v $(pwd)/docker-data/home-config:/home/claw/.captain-claw \
   -v $(pwd)/docker-data/workspace:/data/workspace \
   -v $(pwd)/docker-data/sessions:/data/sessions \
   -v $(pwd)/docker-data/skills:/data/skills \
@@ -359,8 +359,8 @@ All persistent data is bind-mounted to `./docker-data/` on the host, so files ar
 
 | Host path | Container path | Contents |
 |---|---|---|
-| `./docker-data/home-config/` | `/root/.captain-claw/` | Settings saved from the web UI, personalities, datastore |
-| `./docker-data/workspace/` | `/data/workspace/` | Workspace files (tool outputs, exports, media) |
+| `./docker-data/home-config/` | `/home/claw/.captain-claw/` | Settings saved from the web UI, personalities, memory, datastore |
+| `./docker-data/workspace/` (`./workspace/` with Docker Compose) | `/data/workspace/` | Workspace files (tool outputs, exports, media) |
 | `./docker-data/sessions/` | `/data/sessions/` | Session database (`sessions.db`) |
 | `./docker-data/skills/` | `/data/skills/` | Installed skills |
 
@@ -372,7 +372,9 @@ Configuration and secrets are mounted read-only from the project root:
 | `./.env` | `/app/.env` | API keys and secrets (read-only) |
 | `./botport/config.yaml` | `/app/config.yaml` (botport) | BotPort configuration (read-only) |
 
-The `docker-data/` directory is created automatically on first run and is excluded from git via `.gitignore`.
+The `docker-data/` directory is created automatically on first run and is excluded from git via `.gitignore`. On Linux, Docker creates it as root, and the image's user can't write there: make the folders first and run `sudo chown -R 999:999 docker-data` (with Docker Compose, `workspace` too).
+
+**Before you replace a container from before 0.9.5**, copy its settings out: the instructions used to mount the wrong folder. See [Replacing a container from before 0.9.5](docs/guide/getting-started.md#replacing-a-container-from-before-095).
 
 ### Entrypoint
 

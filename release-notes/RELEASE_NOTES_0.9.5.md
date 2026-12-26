@@ -22,6 +22,8 @@ Docker image listens on every network address, so it was open to every machine t
 - **A server other machines can reach now always has an access token.** If you didn't set one, it makes one at
   its first start and prints a link. Open that link once in each browser; in Docker, read it with
   `docker logs <container>`. The steps are in [Upgrading](#upgrading).
+- **In Docker, copy your settings out of the old container before you replace it.** Our instructions mounted the
+  wrong folder, so they were only in the container: step 1 of [Upgrading](#upgrading).
 - **A server only this machine can reach** still needs no token. It now refuses requests that come from other
   websites or under a name it doesn't know.
 - **If such a server had no token on a network you don't trust**, change the API keys and passwords the agent
@@ -250,10 +252,29 @@ Captain speaks A2A, the open protocol for agents on different systems (#957, #96
 - **Visitors' chats never become goals** in the owner's Course (#937).
 - **vast.ai machines** no longer look stuck in "creating" (#959).
 - **Voice messages start on iPhone** with read aloud on (#968).
+- **In the Docker image, the browser tool starts again.** Its browser was installed where the image's user
+  couldn't read it.
+- **The Docker instructions and `docker-compose.yml` mount the right folder** for settings, memory and the
+  datastore. A mounted folder the container can't write to is now named in its log, with the command that
+  fixes it.
 
 ## Upgrading
 
-1. **Stand-alone `captain-claw-web` and Docker: open the sign-in link once.** A server whose `web.host` isn't
+1. **Docker: copy your settings out before you replace the container.** The image keeps settings, memory and the
+   datastore in `/home/claw/.captain-claw`, but our instructions and `docker-compose.yml` mounted
+   `/root/.captain-claw`. If you followed them, that data goes when the container is removed. First:
+
+   ```bash
+   mkdir -p docker-data/home-config
+   docker stop <container>
+   docker cp <container>:/home/claw/.captain-claw/. ./docker-data/home-config/
+   ```
+
+   Then mount that folder at `/home/claw/.captain-claw`. With Docker Compose, do this before the next
+   `docker compose up`. On Linux the folder also needs its owner set. The
+   [Docker guide](https://github.com/kstevica/captain-claw/blob/main/docs/guide/getting-started.md#replacing-a-container-from-before-095)
+   has both.
+2. **Stand-alone `captain-claw-web` and Docker: open the sign-in link once.** A server whose `web.host` isn't
    this machine only, with no `web.auth_token`, makes a token at its first start and prints *"No
    web.auth_token is set, so this server made its own"* with a link.
    - Read it in the terminal or with `docker logs <container>`, and open it once in each browser. From another
@@ -265,19 +286,19 @@ Captain speaks A2A, the open protocol for agents on different systems (#957, #96
    - To choose your own, set `web.auth_token`. Behind a proxy that signs people in, `web.allow_no_token: true`
      turns this off. On this machine only, a server reached under another name needs that name in
      `web.allowed_hosts`.
-2. **Two decks under one user account:** the second refuses to start without its own `FD_DATA_DIR`. Set it in
+3. **Two decks under one user account:** the second refuses to start without its own `FD_DATA_DIR`. Set it in
    that deck's `.env` before you update. If that deck has saved sign-ins, copy
    `~/.captain-claw-fd/data_key` into the folder first.
-3. **Update the code** (`git pull` + `pip install -e .`, or **Console → Updates**; installed desktop apps
+4. **Update the code** (`git pull` + `pip install -e .`, or **Console → Updates**; installed desktop apps
    update themselves), **restart Flight Deck, then every agent**, and **hard-refresh** every browser tab.
    Tables and columns are added on start; there are no migrations to run. An agent's first start builds two
    indexes over its memory, once, which can take a while when the memory is large.
-4. **Soniox, before 15 January 2027:** from that day Soniox refuses connections made the old way, and a deck on
+5. **Soniox, before 15 January 2027:** from that day Soniox refuses connections made the old way, and a deck on
    0.9.4 or earlier loses live speech. Update, then run `pip install -U "soniox>=2.10.0"`, since updating the
    deck doesn't touch optional packages (#1038).
-5. **Reload Captain for Chrome** (0.13.0 → 0.14.0): **Connections → Browser** → download it, unzip it over the
+6. **Reload Captain for Chrome** (0.13.0 → 0.14.0): **Connections → Browser** → download it, unzip it over the
    folder Chrome loaded, then **Reload** in `chrome://extensions`.
-6. **Defaults that change:**
+7. **Defaults that change:**
    - The memory guard is on. Agents in Docker containers aren't covered by it.
    - A deck already open to sign-up takes at most 100 new accounts a day and refuses throwaway addresses.
    - Everyone who isn't an admin has a daily allowance for training agents.
@@ -286,16 +307,16 @@ Captain speaks A2A, the open protocol for agents on different systems (#957, #96
      its own.
    - An agent Flight Deck starts listens for the global hotkey only if its own config turns it on
      (`tools.screen_capture.hotkey_enabled`).
-7. **Back up** `knowledge-bases/` in the deck's data folder, along with the data key.
-8. **A reverse proxy with a list of paths** needs `/u/`, `/studio`, `/verify`, `/robots.txt`, `/sitemap.xml`,
+8. **Back up** `knowledge-bases/` in the deck's data folder, along with the data key.
+9. **A reverse proxy with a list of paths** needs `/u/`, `/studio`, `/verify`, `/robots.txt`, `/sitemap.xml`,
    `/llms.txt` and `/fd/a2a/`.
-9. **New in the config**: `web.allow_no_token`, `web.allowed_hosts`, `drive.max_turn_steps`,
+10. **New in the config**: `web.allow_no_token`, `web.allowed_hosts`, `drive.max_turn_steps`,
    `memory.max_knowledge_file_bytes`, `autonomous_work.repeat_window_hours`,
    `autonomous_work.nudge_min_gap_minutes`; `tools.edit.max_file_bytes` is now 10 MB. **New environment
    variables** (all optional): `FD_LLM_RELAY`, `FD_AGENT_MEMORY_LIMIT_MB`, `FD_AGENT_MEMORY_TICK_S`,
    `FD_A2A_BLOCK_SECONDS`, `FD_SETUP_PAUSE_S`, `FD_WIN_APP_URL`, `SONIOX_STT_WS_URL`,
    `SONIOX_STT_RT_MODEL`. `FD_SETUP_TOKENS_PER_MIN` is retired.
-10. **91 built-in tools** (90 in the desktop app): new are `mac` and `a2a`.
+11. **91 built-in tools** (90 in the desktop app): new are `mac` and `a2a`.
 
 ## Pull requests
 

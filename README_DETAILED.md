@@ -226,7 +226,7 @@ The first launch starts onboarding automatically and pre-configures models. For 
 docker run -d -p 23080:23080 \
   -v $(pwd)/config.yaml:/app/config.yaml:ro \
   -v $(pwd)/.env:/app/.env:ro \
-  -v $(pwd)/docker-data/home-config:/root/.captain-claw \
+  -v $(pwd)/docker-data/home-config:/home/claw/.captain-claw \
   -v $(pwd)/docker-data/workspace:/data/workspace \
   -v $(pwd)/docker-data/sessions:/data/sessions \
   -v $(pwd)/docker-data/skills:/data/skills \
@@ -258,12 +258,14 @@ All persistent data is stored under `./docker-data/` on the host:
 
 | Host path | Container path | Contents |
 |---|---|---|
-| `./docker-data/home-config/` | `/root/.captain-claw/` | Settings saved from the web UI |
-| `./docker-data/workspace/` | `/data/workspace/` | Workspace files |
+| `./docker-data/home-config/` | `/home/claw/.captain-claw/` | Settings saved from the web UI, memory, datastore |
+| `./docker-data/workspace/` (`./workspace/` with Docker Compose) | `/data/workspace/` | Workspace files |
 | `./docker-data/sessions/` | `/data/sessions/` | Session database |
 | `./docker-data/skills/` | `/data/skills/` | Installed skills |
 
 Configuration (`config.yaml`) and secrets (`.env`) are mounted read-only from the current directory.
+
+On Linux, make these folders before the first start and give them to the image's user, and copy your settings out of a container from before 0.9.5 before you replace it: see [Docker in Getting started](docs/guide/getting-started.md#docker).
 
 ### Build and manage
 

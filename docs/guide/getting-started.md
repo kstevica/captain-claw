@@ -76,10 +76,17 @@ docker pull kstevica/captain-claw:latest
 docker run -d -p 23080:23080 \
   -v $(pwd)/config.yaml:/app/config.yaml:ro \
   -v $(pwd)/.env:/app/.env:ro \
-  -v $(pwd)/docker-data/home-config:/root/.captain-claw \
+  -v $(pwd)/docker-data/home-config:/home/claw/.captain-claw \
   -v $(pwd)/docker-data/workspace:/data/workspace \
   -v $(pwd)/docker-data/sessions:/data/sessions \
   kstevica/captain-claw:latest
+```
+
+**On Linux, make the folders first.** Docker creates a missing folder as root, and the image runs as a user of its own (999), which then can't write there:
+
+```bash
+mkdir -p docker-data/home-config docker-data/workspace docker-data/sessions
+sudo chown -R 999:999 docker-data
 ```
 
 **Then open it with its access token** (0.9.5). A container can be reached from other machines, so one with no token of its own makes one when it first starts:
@@ -92,7 +99,29 @@ The token is kept in `/data/sessions/web_token`. Keep the `/data/sessions` mount
 
 To choose the token yourself, set `web.auth_token` in `config.yaml`. Set `web.allow_no_token: true` only when a proxy in front asks people to sign in.
 
-Without Docker, `captain-claw-web` listens on `127.0.0.1`, this machine only, and asks for no token. If you set `web.host` so that other machines can reach it, it makes a token in the same way. If you reach it through a proxy under a name of its own, such as `agent.example.com`, set `web.auth_token` or add the name to `web.allowed_hosts`; other names are refused.
+### Replacing a container from before 0.9.5
+
+Copy its settings out first. The image keeps settings, memory and the datastore in `/home/claw/.captain-claw`, but our instructions used to mount `/root/.captain-claw`. If you followed them, your `home-config` folder is empty, and that data goes when the container is removed. Do this before you remove it:
+
+```bash
+mkdir -p docker-data/home-config
+docker stop <container>
+docker cp <container>:/home/claw/.captain-claw/. ./docker-data/home-config/
+```
+
+With Docker Compose, do it before the next `docker compose up`, which replaces the container:
+
+```bash
+mkdir -p docker-data/home-config
+docker compose stop captain-claw
+docker compose cp captain-claw:/home/claw/.captain-claw/. ./docker-data/home-config/
+```
+
+On Linux, run `sudo chown -R 999:999 docker-data/home-config` afterwards. Then start the new container with the mounts above. If you had mounted `/home/claw/.captain-claw` yourself, there is nothing to copy.
+
+### Without Docker
+
+`captain-claw-web` listens on `127.0.0.1`, this machine only, and asks for no token. If you set `web.host` so that other machines can reach it, it makes a token in the same way. If you reach it through a proxy under a name of its own, such as `agent.example.com`, set `web.auth_token` or add the name to `web.allowed_hosts`; other names are refused.
 
 Agents that Flight Deck starts need nothing from you.
 
