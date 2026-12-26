@@ -20,7 +20,7 @@ For a walk through the admin side on video, watch
 | `FD_AGENT_SHARED_SECRET` | a long random string | Agents authenticate to FD's internal `/fd/basna/agent/*`, `/fd/vatra/agent/*`, `/fd/deliver`, and scheduler routes with this. Without it those routes fall back to loopback-only, which a reverse proxy can spoof. |
 | `FD_GLASSES_BRIDGE_TOKEN` | a long random string | Shared secret for the glasses/scheduler bridge. Internal automation (`intentions.py` → scheduler) sends it. Setting it closes the old hole where an unset value let the scheduler accept **every** request. |
 | `FD_COOKIE_SECURE` | `1` (optional) | Forces the refresh cookie to `Secure` regardless of `FD_LOCKDOWN`. With `FD_LOCKDOWN=1` this is already the default; set it explicitly if you terminate TLS elsewhere. Use `0` only for local http development. |
-| `FD_REGISTRATION_OPEN` | leave **unset** for a closed team; `1` to allow public self-signup | Self-registration is **closed by default** once the first (bootstrap admin) account exists. Teammates get accounts created by an admin on the Admin page. `FD_REGISTRATION_DISABLED=1` forces it closed even if `_OPEN` is set. |
+| `FD_REGISTRATION_OPEN` | leave **unset** for a closed team; `1` to allow public self-signup | Self-registration is **closed by default** once the first (bootstrap admin) account exists. Teammates get accounts created by an admin on the Admin page. Since 0.9.5 an admin can also open it, with limits, under **Console → Settings → Sign-up**; what they choose there wins over this variable. `FD_REGISTRATION_DISABLED=1` forces it closed whatever else is set. |
 
 Generate secrets with e.g.:
 
@@ -276,9 +276,9 @@ Connections panel).
 - **Captain for Chrome and Captain for Mac** pair with a code each person approves signed in. Each holds
   a personal access token of its own (`Browser · …` / `Desktop · …`), listed and revocable in
   Connections → Browser; it can drive that person's agents, the same reach as an MCP token. Clips go to
-  each person's `web-clips` / `screen-clips` shared folders and count against their allowance. The Mac
-  app's download is the deck's own build (`captain-for-mac/build.sh` on a Mac) or else the GitHub
-  release (`FD_MAC_APP_URL`).
+  each person's `web-clips` / `screen-clips` shared folders and count against their allowance. Captain for
+  Windows (0.9.5) pairs the same way. Which copies of the two apps a deck hands out:
+  [Getting Captain for Mac and Captain for Windows](guide/devices-and-channels.md#getting-captain-for-mac-and-captain-for-windows).
 
 ## What 0.9.0 changes for a team deck
 
@@ -342,6 +342,102 @@ Connections panel).
 - **Run workers** no longer show in people's agent lists, and agents made by agents sit under their parent.
 - Flight Deck writes a rotating log at `<FD_DATA_DIR>/logs/flight_deck.log` (`FD_LOG_FILE` moves it or turns
   it off). Back up `first_mate.db` and `browser-recordings/` with the rest of the data folder.
+
+## What 0.9.5 changes for a team deck
+
+**Before you update**
+
+- **Two decks under one OS account?** Each needs a data folder of its own. Without `FD_DATA_DIR` two decks
+  shared `~/.captain-claw` and ran each other's scheduled tasks, so a second one now refuses to start and says
+  why. Set `FD_DATA_DIR=<its folder>` in its `.env`. If that deck already has access codes or connected
+  accounts, first copy `~/.captain-claw-fd/data_key` into that folder. A single deck needs nothing.
+- **A Captain Claw container or `captain-claw-web` of your own, outside Flight Deck?** If other machines can
+  reach it and it has no `web.auth_token`, it now makes an access token at its first start and prints the link
+  to open. One that listens on `127.0.0.1` behind a proxy, with no token, now refuses names it doesn't know: set
+  `web.auth_token`, or add the name to `web.allowed_hosts`. See [Docker](guide/getting-started.md#docker). Agents that Flight Deck starts aren't affected. A
+  deck that you connected to such an agent by hand needs the token too.
+- **Live speech through Soniox has a date.** From 15 January 2027 Soniox refuses connections made the old way,
+  and a deck on 0.9.4 or older loses live speech then. On 0.9.5, the hotkey and the browser microphone need the
+  `soniox` package 2.10 or newer. **Console → Updates** doesn't touch optional packages, so run
+  `pip install -U "soniox>=2.10.0"` once.
+
+**Update in this order:** the code, then **restart Flight Deck, then every agent**, then hard-refresh every
+browser tab. There are no migrations to run. An agent's first start adds two indexes to its memory database,
+which can take a while when it holds many long documents.
+
+**Reverse proxy.** If yours passes only a list of paths, add the ones you use:
+
+| Path | For |
+| --- | --- |
+| `/u/…` | Creators' own pages |
+| `/studio` | Studio, where creators work |
+| `/verify` | The link in a sign-up confirmation email |
+| `/robots.txt`, `/sitemap.xml`, `/llms.txt` | Public pages that may be found by search engines |
+| `/fd/a2a/…` | Your agents over A2A, called with an access token |
+
+`/a/…` already covers a public page's chat bubble for websites and its Agent Card.
+
+**What changes by itself**
+
+- **Memory guard: on.** An agent whose memory, with the browser and programs it started, climbs past a limit is
+  restarted, so it can't take the deck and the other agents down. Its owner gets a note in the bell and in the
+  agent's chat; what it was doing at that moment stops. The limit is a quarter of the server's memory, 1 GB at
+  least. After three restarts in an hour the agent stays off until its owner starts it. Change it or turn it
+  off under **Console → Settings → Agents → Restart agents that use too much memory**. Docker agents have
+  their container's own limit.
+- **Training has a daily allowance of its own**, for everyone who isn't an admin: reading documents, exams,
+  practice and drafting lessons. 2 million tokens on the free plan, 10 million on premium, no limit on
+  enterprise. It is **Training AI tokens a day** under **Console → Usage & limits**. It doesn't hold people whose
+  agents run on their own AI keys.
+- **A deck that is open to sign-up** now takes 100 new accounts a day and refuses throwaway addresses.
+- **The global hotkey** listens only in an agent whose own config sets
+  `tools.screen_capture.hotkey_enabled: true`, for agents a deck starts.
+- **On Linux** the deck downloads Chromium soon after it starts when it's missing (a few hundred MB), for charts and
+  pages turned into pictures. Admins get a note if it can't run there.
+
+**What you can turn on**
+
+- **Sign-up** (**Console → Settings → Sign-up**). **Anyone can sign up** is off; switching it on takes effect at
+  once. The limits beside it: **New accounts a day** (100; `0` for none), **Refuse throwaway addresses** (on),
+  **Also refuse these domains**, and **Confirm the email first** (Off, **From my Gmail** or **From my
+  Outlook**; the link is good for 24 hours). One internet address may try 5 times an hour and 20 a day, and the
+  wider network around it 20 an hour and 60 a day.
+- **Creators** (**Console → Settings → Creators**): people who aren't admins may give their agents a public
+  page. **Admins only** by default, or **Everyone**, or **Selected users**. It needs the settings
+  [public agents](#what-094-changes-for-a-team-deck) need. Creators work in Studio. Set the plan limits and the
+  deck-wide caps before you open it to everyone; [Creators and Studio](guide/creators-and-studio.md) goes
+  through them, with terms, reports and taking a page down.
+- **Model relay** (**Console → Settings → Agents → Model relay**): the deck's agents send their model calls
+  through one shared LiteLLM instead of each loading its own, about 150 MB less memory per agent. Off by
+  default. Agents follow the switch when they restart. Not for Docker agents, and not in the desktop app.
+- **A2A**: agents that other people run, for your agents to ask (**Connections → A2A agents**), and your own
+  agents for others to ask (**Connections → Agent access for Claude (MCP) → Your agents over A2A**). See
+  [A2A](guide/botport-and-mcp.md#a2a--agents-on-other-systems).
+- **Agents that work a person's computer**: each person switches it on at their own Mac or PC, never the deck.
+  A task from a phone or a schedule can't use the computer unless they also turn on away mode there. See
+  [Captain for Mac](guide/devices-and-channels.md#agents-working-your-mac) and
+  [Captain for Windows](guide/devices-and-channels.md#captain-for-windows).
+
+**Backups.** Add `<FD_DATA_DIR>/knowledge-bases/` (see [Knowledge bases](guide/knowledge-bases.md#where-it-is-kept)).
+Keep the deck's data key with the backups: Telegram bot tokens of public pages, A2A keys and agents' own model
+keys are sealed with it.
+
+**Captain for Chrome is 0.14.0** (from 0.13.0). Each person downloads it from **Connections → Browser**, unzips it
+over the folder Chrome loaded and presses **Reload** in `chrome://extensions`.
+
+**New environment variables**, all optional:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `FD_AGENT_MEMORY_LIMIT_MB` | the console's setting | The memory guard's limit for the deck, in MB. `0` is automatic, `-1` is off. |
+| `FD_AGENT_MEMORY_TICK_S` | `5` | Seconds between two looks at the agents' memory. |
+| `FD_LLM_RELAY` | the console's setting | `1` or `0` decides the model relay for the deck. |
+| `FD_A2A_BLOCK_SECONDS` | `100` | How long an A2A caller that waits for the answer is kept waiting before it gets the task to check later (5 to 600). |
+| `FD_SETUP_PAUSE_S` | `5` | Seconds between the parts of a read and an exam's calls when nobody picks. `0` for none. It replaces `FD_SETUP_TOKENS_PER_MIN`. |
+| `FD_WIN_APP_URL` | the GitHub release | An `https://` address to send people to for Captain for Windows when the deck has no build of its own. |
+| `SONIOX_TTS_WS_URL`, `SONIOX_STT_WS_URL`, `SONIOX_STT_RT_MODEL` | Soniox's own | The addresses for live speech and the live speech-to-text model. |
+
+**91 built-in tools** per agent (90 in the desktop app): `mac` and `a2a` are new.
 
 ## What 0.9.4 changes for a team deck
 

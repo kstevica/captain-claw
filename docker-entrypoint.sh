@@ -9,6 +9,15 @@ fi
 CONFIG="$HOME/.captain-claw/config.yaml"
 mkdir -p "$HOME/.captain-claw"
 
+# On Linux, Docker makes a missing bind-mount folder as root, and this user can't
+# write there. Say what to do before the app stops with a bare "Permission denied".
+for DIR in "$HOME/.captain-claw" /data/sessions /data/workspace; do
+  if [ -d "$DIR" ] && [ ! -w "$DIR" ]; then
+    echo "The container's user can't write to $DIR. On the host, give the folder mounted there to it:" >&2
+    echo "  sudo chown -R $(id -u):$(id -g) <that folder>" >&2
+  fi
+done
+
 # Seed the home config with Docker-required overrides on first run.
 # On subsequent runs the file already exists (persisted via bind mount)
 # and may contain settings saved from the web UI — don't overwrite it.

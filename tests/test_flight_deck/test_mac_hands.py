@@ -264,7 +264,7 @@ async def test_a_pc_says_its_machine_and_os_in_its_hello(deck, monkeypatch):
     c = deck["client"]
     # A deck that hands out no Captain for Windows: the PC hears that, and nothing of the Mac's app.
     monkeypatch.setattr(bc, "win_app_zip", lambda: None)
-    monkeypatch.delenv("FD_WIN_APP_URL", raising=False)
+    monkeypatch.setenv("FD_WIN_APP_URL", "")
     raw = await deck["pat"](name="Desktop · Captain for Windows on Desk PC")
     async with FakeMac(deck["ws"], raw, hello={"machine": "Desk PC", "os": "windows", "version": "0.1.0"}) as pc:
         assert pc.welcome["type"] == "welcome"

@@ -7,11 +7,16 @@ New in 0.9.4. Make an agent public and it gets a page of its own on your deck, a
 there. They never get a Flight Deck account. You decide who gets in, how much each one may spend, and you
 can read what they ask.
 
+Since 0.9.5, a page can also sit on your own website as a chat bubble and answer on Telegram, visitors can
+report an agent and delete their data, and an admin can let other people on the deck make public agents.
+Those people are called creators, and they have a guide of their own:
+[Creators and Studio](creators-and-studio.md).
+
 <p align="center">
   <img src="../screenshots/public-agents-0.9.4.webp" width="100%" alt="A public agent with made-up data: on the right, a visitor's chat on a phone, asking why a shipment is late and getting the reason, two steps and a checklist file; on the left, the owner's Public console with every visitor's conversation, that chat open and a note the owner wrote to the visitor">
 </p>
 
-**On this page:** [What a public agent is](#what-a-public-agent-is) · [Before you start (operator)](#before-you-start-operator) · [Make an agent public](#make-an-agent-public) · [Who gets in](#who-gets-in) · [What a visitor sees](#what-a-visitor-sees) · [What visitors can't reach](#what-visitors-cant-reach) · [Limits and the visitor line](#limits-and-the-visitor-line) · [The Public console](#the-public-console) · [Other AI agents over MCP](#other-ai-agents-over-mcp) · [Connected systems for visitors](#connected-systems-for-visitors) · [The visitor's own Chrome](#the-visitors-own-chrome) · [Apps](#apps) · [Troubleshooting](#troubleshooting) · [Agent tools](#agent-tools)
+**On this page:** [What a public agent is](#what-a-public-agent-is) · [Before you start (operator)](#before-you-start-operator) · [Make an agent public](#make-an-agent-public) · [Who gets in](#who-gets-in) · [On your website](#on-your-website) · [On Telegram](#on-telegram) · [What a visitor sees](#what-a-visitor-sees) · [What visitors can't reach](#what-visitors-cant-reach) · [Limits and the visitor line](#limits-and-the-visitor-line) · [The Public console](#the-public-console) · [For admins](#for-admins-every-public-agent) · [Other AI agents over MCP](#other-ai-agents-over-mcp) · [Over A2A](#other-ai-agents-over-a2a) · [Connected systems for visitors](#connected-systems-for-visitors) · [The visitor's own Chrome](#the-visitors-own-chrome) · [Apps](#apps) · [Troubleshooting](#troubleshooting) · [Agent tools](#agent-tools)
 
 ## What a public agent is
 
@@ -60,15 +65,20 @@ included:
 
 | Paths | What they are |
 |---|---|
-| `/a/…` | The visitor page, its service worker (`/a/<address>/sw.js`) and the MCP address (`/a/<address>/mcp`) |
+| `/a/…` | The visitor page, its service worker (`/a/<address>/sw.js`), the script for [your website](#on-your-website) (`/a/<address>/embed.js`), the MCP address (`/a/<address>/mcp`), the A2A address (`/a/<address>/a2a`) with its Agent Card (`/a/<address>/.well-known/agent-card.json`), and `/a/<address>/llms.txt` |
+| `/u/…` | [Creators' own pages](creators-and-studio.md#your-page) |
+| `/studio` | [Studio](creators-and-studio.md#studio), where creators who aren't admins work |
+| `/verify` | The link that confirms an email address, when [open sign-up](creators-and-studio.md#open-sign-up) asks for one |
+| `/robots.txt`, `/sitemap.xml`, `/llms.txt` | Pages made to be found [in search engines](#in-search-engines) |
 | `/fd/public/…` | The visitor API and chat socket, the agent's picture, Home Screen icons, the install manifest, the sign-in listing and the sign-in callback for visitors' own accounts |
-| `/.well-known/oauth-protected-resource/…`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/public`, `/token` | Only for [other AI agents over MCP](#other-ai-agents-over-mcp): the sign-in |
+| `/.well-known/oauth-protected-resource/…`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/public`, `/token` | Only for other AI agents, over [MCP](#other-ai-agents-over-mcp) or [A2A](#other-ai-agents-over-a2a): the sign-in |
+| `/fd/a2a/…` | Only when your own systems call your agents over A2A (their cards and addresses; not for visitors) |
 | `/fd/clip/…` | Only for visitors who use [Captain for Chrome](#the-visitors-own-chrome) with the page |
 
 Set `FD_PUBLIC_URL=https://deck.example.com` when the proxy doesn't pass the forwarded host. The sign-in
 addresses an AI agent is given are built from it. The links the Public console shows you (the page, a code's
-link, the MCP address) are built from the address you opened the deck at, so open the console at the public
-address before you copy them.
+link, the website snippet, the MCP address) are built from the address you opened the deck at, so open the
+console at the public address before you copy them.
 
 A deck behind Cloudflare with AI-bot blocking on turns away Claude's calls (user agent `Claude-User`). The
 [Data rooms guide](data-rooms.md#cloudflare-and-claude-user) has the fix.
@@ -82,11 +92,30 @@ A deck behind Cloudflare with AI-bot blocking on turns away Claude's calls (user
 | The deck's data key (`<FD home>/data_key`, or `FD_DATA_KEY_FILE`) and the `cryptography` package | Visitors' own keys and sign-ins for [connected systems](#connected-systems-for-visitors) are sealed with it. It also keeps codes so you can copy them again later. |
 | A colour emoji font on Linux (`fonts-noto-color-emoji`) | An agent whose picture is an emoji gets it as its Home Screen icon. Without the font, the deck uses its own icon. |
 | Playwright with Chromium (optional) | The browser half of the [App check](#app-check). Without it, only the file checks run. |
+| Outbound HTTPS to `api.telegram.org` (optional) | A page's own [Telegram bot](#on-telegram). The deck asks Telegram for new messages, so nothing has to reach the deck from outside. |
 | Code set up for the owner (optional) | **Build it** for [apps](#make-an-app) runs on the owner's Code models. |
 
 ### Who can make an agent public
 
-Only **deck admins**, and only their **own** process or Docker agents.
+- **Deck admins**, always.
+- **Creators**, since 0.9.5: people who aren't admins, once an admin lets them. It's off by default. An admin
+  turns it on in **Admin console → Settings → Creators**, for everyone or for the people they pick. See
+  [Creators and Studio](creators-and-studio.md).
+
+Either way, only their **own** process or Docker agents.
+
+What differs for a creator who isn't an admin:
+
+| | An admin | A creator |
+|---|---|---|
+| Where they work | The usual Captain | [Studio](creators-and-studio.md#studio), unless the admin also opens the full Captain to them |
+| How many pages | No limit | Their plan's **Public pages** |
+| What their visitors may spend | No daily limit but the ones they set | Their plan's daily allowance for visitors, on top of the limits they set |
+| The page's address | Any that's free | Not one that passes for the deck (`support`, `official`, the deck's name…) |
+| Terms | None | They accept the deck's terms before their first page |
+| On the page | Nothing: it's the deck's own | "Made by" with their name and the deck's |
+| The deck's sign-in page | Their pages can be listed | Only a page an admin [features](#feature-a-creators-page) |
+| The agent working in a visitor's Chrome, and links in apps and HTML files that open windows outside their frame | Yes | Only when an admin marks them [trusted](creators-and-studio.md#trusted-creators) |
 
 A Docker agent gives its visitors less: chat, with web search and the agent's insights, playbooks and
 topics. It has no files or tables for them, no visitor memory, no scheduled tasks, no picture reading, no
@@ -94,16 +123,22 @@ knowledge, no connected systems and no apps. A process agent gives all of this g
 
 ## Make an agent public
 
+In Studio, a creator makes a new agent and its page in one go: see
+[New public agent](creators-and-studio.md#new-public-agent). For an agent you already have:
+
 1. Open your agent's **⋯** menu (in the kiosk's agent column, or on its card) and choose **Share…**.
 2. Switch the dialog's top toggle from **Team** to **Public**.
 3. You see **Give Front Desk a page of its own** with what it means: **One code, one visitor**, **Limits you
    set** and **You stay in charge**.
 4. Type **Its address**, for example `front-desk`: 1 to 48 lowercase letters, digits and single dashes.
    "You can change it later." Another public agent can't have the same address, and a few are kept for the
-   deck (`api`, `fd`, `ws`, `assets`, `admin`, `console`, `static`, `new`).
+   deck (`api`, `fd`, `ws`, `assets`, `admin`, `console`, `static`, `new`). Creators have a longer list of
+   [addresses they can't use](creators-and-studio.md#addresses-kept-for-the-deck).
 5. Press **Make it public**.
    - If the agent is shared with people on the deck, the button reads **Stop sharing with … and make it
      public**. After you confirm, they lose it and are told.
+   - A creator sees how many pages their plan has left ("Public pages: 1 of 5 on your plan.") and, the first
+     time, reads and accepts the deck's terms.
 
 The dialog becomes the **Public console**, full window. It opens on **Visitors**, where you make the first
 codes. Once the page has codes, **Share…** opens the console on **Overview**. Close it with **✕** or Escape.
@@ -123,6 +158,7 @@ The page lives at `https://deck.example.com/a/front-desk`. The console's sidebar
   | **Offline** | The agent isn't running. Start it so visitors can chat. |
   | **Paused** | You switched **Open to visitors** off. Visitors see "Taking a short break", with your own message when you wrote one (**Settings → While it's paused**). |
   | **Unavailable** | Flight Deck can't reach the agent. |
+  | **Paused by the deck** | Only on a creator's page: an admin suspended them, or they're no longer a creator. The reason shows at the top, and **Open to visitors** is locked until an admin changes that. |
 
 - the link, with **Copy the page's link**, **QR code** and **Open the page**. The page's QR opens the page;
   the visitor types their code there. For one person, use the QR on their code instead: it has the code in it.
@@ -248,6 +284,10 @@ grid of four, with **Show all N**.
 **Show on the sign-in page** (in **Settings**, under **Who can come in**) is on for every new page. Switch it
 off to keep a page unlisted. A paused page is never listed.
 
+The sign-in page lists admins' pages. A creator has **Show on your page** in the same place instead: it puts
+the agent on [the creator's own page](creators-and-studio.md#your-page), `/u/<their address>`. An admin can
+also [feature](#feature-a-creators-page) a creator's page, which puts it beside the admins' ones.
+
 ### The Share button
 
 Visitors can pass the page on. A **Share** button sits at the top of the chat, and under the card where
@@ -300,10 +340,107 @@ A code can open several of your public agents:
 
 - **You** tick them under **Also opens** when you make codes, or under **Opens** in **Edit…**.
 - **The visitor** adds more from **More agents** in the header's agent switcher. It lists your other
-  agents that are on the sign-in page, take anyone with the link, and aren't paused.
+  agents that are listed (on the sign-in page, or for a creator on their own page), take anyone with the
+  link, and aren't paused.
 
 A code that opens several agents asks "Who would you like to talk to?". The switcher lists **Your agents**
 and **More agents**. The visitor stays one visitor on all of them: one name, one allowance, one memory.
+
+## On your website
+
+Since 0.9.5, the page can open in a chat bubble in the corner of your own website. It's off by default, and
+until you turn it on, browsers refuse to show the page inside another site.
+
+### Put the bubble on your site
+
+1. Console → **Settings → On your website** → switch **Show it on websites** on.
+2. **Only on these websites**: one a line, for example `https://example.com`, or `https://*.example.com` for
+   its subdomains (not `example.com` itself). Up to 20. An address you paste keeps only its site. `http://localhost:4321` works too, for
+   trying it on your computer. Leave the box empty and any website may show it.
+3. Press **Save changes** and confirm.
+4. Copy the line under **Paste this into your website** and put it before `</body>` on every page that should
+   have the bubble:
+
+   ```html
+   <script src="https://deck.example.com/a/front-desk/embed.js" async></script>
+   ```
+
+The bubble has the agent's picture and the page's colour. Until someone opens it, your site loads only the
+small script. On a phone the chat fills the screen.
+
+People on your site are visitors like any others: the same codes, limits, conversations and **Public
+console**. On a page for **People with a code**, they need a code to chat. Pick **Anyone with the link** to
+let them start right away, and set [daily limits](#anyone-with-the-link) first.
+
+### Change how it looks
+
+Add these to the script tag:
+
+| Attribute | What it does |
+|---|---|
+| `data-position="left"` | Puts the bubble on the left. It's on the right otherwise. |
+| `data-color="#0f766e"` | The bubble's colour, as six hex digits. Otherwise it's the page's colour. |
+| `data-greeting="Questions about an order?"` | A short note beside the bubble, once a session (up to 140 characters) |
+| `data-open="true"` | Opens the chat when your page loads |
+
+A button of yours can open it too: call `window.CaptainAgent.open()`, `.close()` or `.toggle()`.
+
+A page of your site shows one bubble. If you add two scripts, the second is skipped.
+
+### What's different in the bubble
+
+- **Menu → Open in a full page** takes the visitor to the agent's own page, with their code.
+- Apps, notifications, connected accounts and Captain for Chrome are only on the full page. So are **Share**
+  and the offer to add the page to the Home Screen.
+- A red dot on the bubble says a reply came while the chat was closed.
+
+A paused page has no bubble at all. When the bubble doesn't show, the browser's developer console says why. A
+change to these settings can take 5 minutes to reach your site, because browsers keep the script that long.
+
+## On Telegram
+
+Since 0.9.5, a page can have a Telegram bot of its own, so people chat with the agent there. Each person is a
+visitor like any other, with their own files, memory and allowance, and you read their chat in
+**Conversations**. Off until you connect a bot.
+
+### Connect a bot
+
+1. In Telegram, open **@BotFather** and send `/newbot`. Give it a name, and a username that ends in "bot".
+2. Copy the token BotFather sends you.
+3. Console → **Settings → Telegram**: paste the token and press **Connect**.
+
+Use a new bot that nothing else reads. Telegram gives a bot's messages to one program only. The deck refuses
+a bot that another page already uses, and the deck's own bot.
+
+The token is sealed on the deck and never shown again. The card then shows the bot's name, how many people
+have written, and **Open in Telegram**. **Disconnect** stops the bot; the conversations stay.
+
+### What people can do there
+
+- They press **Start** and see your welcome, with your starter prompts as buttons.
+- They write as they would to anyone. On a page for **Anyone with the link**, the first message gets them a
+  code of their own, which counts toward **New visitors a day**. On a page for **People with a code**, the bot
+  asks for their code first.
+- They can send photos and documents up to 20 MB. Voice messages, videos and stickers aren't read.
+- Files the agent makes arrive as documents.
+
+| Command | What it does |
+|---|---|
+| `/new` | Starts a new conversation |
+| `/code` | Shows their code and the page's link, to go on in a browser |
+| `/quiet`, `/checkins` | Stops [check-ins](#check-ins), or allows them again (only on a page that has them) |
+| `/delete`, then `/delete_now` | [Deletes their data](#delete-my-data) |
+| `/help` | The list of commands |
+
+The bot answers in private chats only. Added to a group, it stays silent. While the page is paused, it says
+so. While the page is private or taken down, it's off.
+
+### From the page to Telegram
+
+While the bot works, the visitor's menu has **Continue in Telegram**. It opens the bot with a link that works
+once, for 15 minutes, and that person goes on as the same visitor: same Conversation 1, same memory, same
+allowance. After that the menu says **Open in Telegram**. What they write on the page isn't copied into the
+Telegram chat, but the agent knows both.
 
 ## What a visitor sees
 
@@ -442,8 +579,34 @@ box gets two more buttons.
 - **Connected accounts**, **Captain for Chrome** and **Your AI assistant**: only when you offer them (see
   below).
 - **Appearance**: **Auto**, **Light** or **Dark**.
-- The visitor's name at the top ("Signed in with an access code"), with a button to change it.
-- **Sign out on this device** at the bottom.
+- The visitor's name at the top, with a button to change it, and their access code with **Copy** (since
+  0.9.5), so they can come back on another device.
+- **Continue in Telegram**: only while the page has [a bot](#on-telegram).
+- **Report this agent**, **Sign out on this device** and **Delete my data** at the bottom.
+- The last line says that the agent's owner can see the conversations, with the agent's disclaimer when it
+  has one. The same words show under the chat for the first 10 seconds, then fold away to leave room.
+
+### Report this agent
+
+Since 0.9.5, a visitor can tell the deck's admins that something is wrong with an agent.
+
+1. **Menu → Report this agent**.
+2. They write **What's wrong?** (up to 2,000 characters).
+3. **Include this conversation**, if they tick it, sends a copy of that chat. Otherwise the admins get only
+   what they write.
+4. **Send report**.
+
+It goes to the deck's admins. The agent's owner isn't told, unless they're an admin themselves. One visitor
+can send 5 in 24 hours. What an admin does with it is [below](#reports).
+
+### Delete my data
+
+Since 0.9.5, visitors can remove everything themselves: **Menu → Delete my data**, then confirm. Their
+conversations, files, tables, memory notes and scheduled tasks go, on every agent their code opens, and the
+code stops working. It can't be undone.
+
+You get a note on your Line that a visitor deleted their data, with the code's label. If they had reported the
+agent, the admins keep what they wrote in the report, but not the conversation.
 
 ### What the agent can do on a visitor's turn
 
@@ -453,10 +616,14 @@ On a process agent:
 - use your insights, playbooks and topics, read-only;
 - search and read its knowledge documents (its `knowledge/` folder), read-only;
 - read and write the visitor's own files, and make Word, Excel and PowerPoint files for them;
+- since 0.9.5, read scans and photos of documents in those files (`ocr_pdf`, `ocr_image`; a PDF 30 pages at a
+  time), and draw charts, timelines and diagrams for them (`visualize`);
 - read your datastore tables, and keep the visitor's own tables;
 - ask the visitor questions;
 - keep the visitor's memory and scheduled tasks (`visitor_memory`, `visitor_schedule`);
 - look at pictures (`image_vision`) when its model can see, or it has a vision or OCR model;
+- ask the visitor's other agents of yours, for that visitor (`a2a`, since 0.9.5; see
+  [Your other agents can ask it](#your-other-agents-can-ask-it));
 - use the [connected tools](#connected-systems-for-visitors) you ticked, the visitor's
   [Chrome](#the-visitors-own-chrome) when they allow it, and their [app records](#the-apps-tool).
 
@@ -472,8 +639,10 @@ The design:
 - **Each visitor reaches only their own** conversations, files, tables, memory, tasks and app records.
   Other visitors and your team members never see them, and their files never mix with yours.
 - **Nothing account-bound on a visitor's turn.** The agent has no Google or Microsoft accounts, deep memory,
-  `vfs:` folders, custom tools, password requests, commands, other agents, or your workspace files. Its
-  instructions say so, and those calls are refused.
+  `vfs:` folders, custom tools, password requests, commands, or your workspace files. Its instructions say
+  so, and those calls are refused.
+- **None of your private agents.** The only agents it can ask for a visitor are your other public agents
+  that the visitor's own code opens, as that visitor.
 - **Your knowledge is read-only to them.** Insights, playbooks, topics, tables and knowledge documents can be
   read on their turn, never changed.
 - **No deck account.** A visitor's sign-in works only on their page's own routes. Visitors never appear in
@@ -493,7 +662,11 @@ What a visitor spends counts in three places at once:
 |---|---|---|
 | The code's day | **Messages a day, each** and **Tokens a day, each** when you make codes; **Edit…** later | 50 messages, 500,000 tokens (codes the page makes: 20 and 200,000) |
 | The page's day | **Settings → Daily limits for the whole page**: **Messages a day**, **Tokens a day**, with today's use | None |
-| Your own allowance | Your plan on the deck | Visitor tokens count for you too |
+| Your visitors' day (creators only) | Your plan: **Visitor messages a day** and **Visitor AI tokens a day**, for all your public agents together | By plan; see [Plan limits](creators-and-studio.md#plan-limits) |
+
+What visitors spend never comes off your own daily allowance. Admins have no visitor allowance to run out of,
+so on an admin's page the page's own daily limit is the one that protects you. An admin can also cap what
+[all creators' visitors together](creators-and-studio.md#caps-for-the-whole-deck) use in a day.
 
 ### The visitor line
 
@@ -518,11 +691,13 @@ waiting numbers:
 |---|---|---|
 | **Replies at once** | 6 | All public agents together, 0 to 500. 0 turns the line off (no limit). |
 | **Most for one agent** | 0 (no limit) | Keeps one busy page from taking every place |
+| **Most for one admin's agents** | 0 (no limit) | Since 0.9.5. All public agents of one admin together, 0 to 500. A creator's number comes from their plan instead (**Visitor replies at once**). |
 | **Line length** | 200 | How many may wait, 1 to 10,000 |
 
 **Each agent can have its own number** in the console's **Settings → Replies at once → At most** (0 to 500).
 Empty uses the deck's **Most for one agent**. An agent's own number replaces the deck's, higher or lower, and
-still holds when the deck-wide line is off. "Now: N running, M waiting" shows under it.
+still holds when the deck-wide line is off. "Now: N running, M waiting" shows under it. A creator can't set it
+above their plan's **Visitor replies at once**.
 
 Other limits: [AI agents over MCP](#limits-for-ai-agents) and [Captain for Chrome](#captain-for-chrome-on-the-page)
 have their own.
@@ -603,21 +778,23 @@ for it (up to a minute) and then reports busy.
 
 One form, one **Save changes** (and **Discard**). An empty number box means no limit. A problem shows by its
 field, and **Save changes** stays off until it's fixed. These changes ask once before they're saved: turning
-on **Anyone with the link**, turning on **Let search engines find it**, turning on **Write to visitors
-first**, turning on **Voice for visitors**, turning on **AI agents can connect**, newly ticked connected
-tools, and a new address.
+on **Anyone with the link**, turning on **Show it on websites**, turning on **Let search engines find it**,
+turning on **Write to visitors first**, turning on **Voice for visitors**, turning on **AI agents can
+connect**, newly ticked connected tools, and a new address.
 
 | Card | What's in it |
 |---|---|
-| **Who can come in** | **People with a code** or **Anyone with the link** (with each new visitor's limits), and **Show on the sign-in page** |
+| **Who can come in** | **People with a code** or **Anyone with the link** (with each new visitor's limits), and **Show on the sign-in page** (for creators, **Show on your page**) |
 | **While it's paused** | **Message for visitors**: up to 300 characters visitors see while you pause the page, in place of the standard words; the page, its Telegram bot and other AI agents all say it. Empty: the standard message |
 | **Voice** | **Voice for visitors**, the **Main language** and the **Voice** reading answers ([above](#voice)). It needs a Soniox key: your own from **Connections → Soniox**; an admin's page may use the deck's. Reading costs your Soniox account by the character, voice messages by the minute |
 | **Sharing** | **Share button**: visitors pass the page's link on ([above](#the-share-button)) |
 | **In search engines** | **Let search engines find it**, with the page's `llms.txt` once saved on ([above](#in-search-engines)) |
+| **On your website** | **Show it on websites**, **Only on these websites** and the line to paste ([above](#on-your-website)) |
+| **Telegram** | The page's own bot ([above](#on-telegram)). It's saved when you press **Connect** or **Disconnect**, apart from the rest of the form |
 | **Check-ins** | **Write to visitors first** and **How often**: at most one check-in per visitor in that time ([above](#check-ins)) |
-| **Other AI agents** | **AI agents can connect**, the **MCP address** and agents' limits ([below](#other-ai-agents-over-mcp)) |
+| **Other AI agents** | **Your other agents can ask it** ([below](#your-other-agents-can-ask-it)); **AI agents can connect**, the **MCP address**, the **A2A Agent Card** and agents' limits ([MCP](#other-ai-agents-over-mcp), [A2A](#other-ai-agents-over-a2a)) |
 | **Connected systems** | The tools from your MCP servers and APIs that visitors may have the agent use ([below](#connected-systems-for-visitors)) |
-| **Daily limits for the whole page** | **Messages a day** and **Tokens a day** for all visitors together, on top of each code's own, with today's use |
+| **Daily limits for the whole page** | **Messages a day** and **Tokens a day** for all visitors together, on top of each code's own, with today's use. A creator also sees what their plan gives their visitors a day |
 | **Replies at once** | **At most**: this agent's own share of the visitor line |
 | **Address** | Changing it breaks links you've sent; visitors sign in again with their code |
 | **Make private** | The page goes offline and its codes stop working here. A code that also opens another of your public agents keeps working there. Make it public again later to restore the codes. |
@@ -625,11 +802,53 @@ tools, and a new address.
 ### For admins: every public agent
 
 **Admin console → Public agents** lists every public agent on the deck: its owner, status, codes, and
-today's messages and tokens. An admin can **Pause** or **Resume** anyone's page, or **Make private**; the
-owner is told. The **Visitor line** card is here too ([The visitor line](#the-visitor-line)).
+today's messages and tokens. An admin can **Pause** or **Resume** anyone's page, and the owner is told. The
+**Visitor line** card is here too ([The visitor line](#the-visitor-line)).
 
 Admins don't see visitors' conversations on other people's pages: the console's sections are for the
-agent's owner.
+agent's owner. The one exception is a conversation a visitor sends along with a [report](#reports).
+
+The rest of this section is new in 0.9.5. To look after the people rather than the pages, there's **Admin
+console → Creators**: see [Looking after creators](creators-and-studio.md#looking-after-creators).
+
+#### Reports
+
+A visitor's [report](#report-this-agent) shows in the **Reports** card, and every admin gets it on their Line
+as something that needs them. Press **Read** to see what the visitor wrote, and the conversation if they
+included it. Then:
+
+- **Take down…** the page;
+- **Suspend creator…**, when the page is a creator's: all their pages pause;
+- **Close report** when you're done. That deletes the copy of the conversation and takes the report off every
+  admin's Line.
+
+The page's owner isn't told that somebody reported it, unless they're an admin too.
+
+#### Take a page down
+
+On your own page the button is **Make private**. On someone else's it's **Take down…**:
+
+1. Press **Take down…** and write a **Reason** (up to 500 characters). The owner reads it in the agent's
+   Public panel and on their Line.
+2. Press **Take down**. The page goes offline and its codes stop working. The owner can still read its
+   conversations, but can't make it public again.
+3. To give it back, press **Allow again** in the **Taken down** card. The page stays private until its owner
+   makes it public. Its codes stay off until the owner brings them back with **Restore**, under **Visitors**.
+
+Their other pages aren't touched.
+
+#### Feature a creator's page
+
+Press the star, **Feature**, on a creator's page to put it on the deck's sign-in page beside the admins'
+agents. The creator is told. The pill **Featured** marks it. **Featured · not listed** means the creator
+switched **Show on your page** off, so it doesn't show.
+
+#### Audit log
+
+The **Audit log** card at the bottom says who changed what about public pages and creators, and when, with
+each setting before and after: pages made public or private, edits, take-downs, suspensions, featuring, and
+the deck's own settings for creators and the line. Filter it by **All**, **Publishing**, **Page edits**,
+**Creators** or **Deck**. It never holds visitors' conversations or codes. It's kept for two years.
 
 ## Other AI agents over MCP
 
@@ -708,6 +927,46 @@ On top of the code's, the page's and your daily limits, and the visitor line:
 - The visitor's page marks those messages "Sent by your agent · Claude".
 - **Conversations** marks them "Sent by their AI agent · Claude" and offers the **Agents** filter.
 - An agent's turns never send a notification to the person's phone.
+
+## Other AI agents over A2A
+
+Since 0.9.5. A2A (Agent2Agent) is an open protocol for agents to talk to each other. Software that speaks it
+can use the page the same way an MCP client does: as a visitor, with a code.
+
+1. Turn on **AI agents can connect** ([above](#turn-it-on-owner)). It opens both ways in, and the limits are
+   shared: an A2A turn and an MCP turn of the same code wait for each other.
+2. Copy the **A2A Agent Card**: `https://deck.example.com/a/front-desk/.well-known/agent-card.json`. The card
+   says what the agent does, gives your starter prompts as examples, and says how to sign in.
+3. Give that address to the other side. Their agent signs in with the code as a bearer key, or through the
+   deck's sign-in page (OAuth), as [over MCP](#how-an-ai-agent-signs-in).
+
+Anyone can read the card while the page is public and the switch is on. Otherwise it isn't there.
+
+For developers:
+
+- Send messages to `POST /a/<address>/a2a` (JSON-RPC, A2A 1.0 or 0.3).
+- A new context continues chat A. Metadata `{"chat": "B"}` on the message picks another chat, and
+  `{"new": true}` starts it afresh.
+- Up to 5 files in a message. Files the agent makes come back as links that work for 15 minutes.
+- A turn that has started can't be cancelled.
+
+### Your other agents can ask it
+
+A code can open [several of your public agents](#more-agents-for-one-visitor). Since 0.9.5, those agents can
+ask each other on that visitor's behalf. "Front Desk" can ask your "Orders" agent where a parcel is, and
+answer in the same chat.
+
+- **It's on for every page.** Turn it off in **Settings → Other AI agents → Your other agents can ask it**.
+  Then this agent doesn't ask the visitor's other agents, and they don't ask it.
+- The question goes into the visitor's own chat with the other agent, where they can read it, marked as sent
+  by the agent that asked.
+- It counts as one of the visitor's messages, and every limit applies.
+- Only agents that visitor's code opens. Never your private agents, and never another visitor's.
+- One question at a time, at most 30 an hour for each code. An agent that was asked can't pass the question
+  on to a third.
+- Files go along: up to 5, of 10 MB each and 25 MB together.
+
+Restart your agents after the update to 0.9.5, so they know they can do this.
 
 ## Connected systems for visitors
 
@@ -793,6 +1052,10 @@ Revoking the code or pausing the page disconnects the browser at once.
 
 ### Let the agent use the browser
 
+An admin's page always offers this. A creator's page does only when an admin marked the creator as
+[trusted](creators-and-studio.md#trusted-creators). Without that, visitors can still send pages from the
+panel.
+
 1. In Captain's panel, the visitor answers **Let Front Desk use this browser?** with **Let it** (or **Not
    now**). The same switch, **Let Front Desk use this browser**, is in the panel's settings. It's off until
    they turn it on, for each page they connect.
@@ -806,7 +1069,7 @@ fill in forms. What it can't: see the visitor's other tabs, run scripts, read co
 download or upload files, resize the window, or type secrets.
 
 It acts only for that page's agent, only during that visitor's own turns. On a visitor's behalf the agent
-never uses its own browser on the deck, which holds your sign-ins. There is no owner switch: it's the
+never uses its own browser on the deck, which holds your sign-ins. The owner has no switch for it: it's the
 visitor's choice. The agent needs its `browser` tool.
 
 ## Apps
@@ -929,7 +1192,25 @@ what `list()` gives and leave out fields a record doesn't have.
 ## Troubleshooting
 
 **There's no Public side in Share….** Public agents need `FD_PUBLIC_AGENTS=1`, `FD_AGENT_SHARING=1` and
-sign-in on. Only an admin sees it, and only on their own process or Docker agent.
+sign-in on. Only admins and [creators](creators-and-studio.md) see it, and only on their own process or Docker
+agent. By default nobody but admins is a creator.
+
+**"Your plan allows 1 public page at once, and one is live."** Your plan as a creator has no page left. Make
+one of your pages private, or ask an admin for more.
+
+**The page says "Paused by the deck".** An admin suspended its creator, or they're no longer a creator. The
+reason is at the top of the page's console. Only an admin can lift it.
+
+**There's no bubble on the website.** Open the browser's developer console: it says why. The usual reasons:
+**Show it on websites** is off or not saved, the page is paused, or the site isn't in **Only on these
+websites** (`https://example.com` and `https://www.example.com` are two sites). If your site sends a
+Content-Security-Policy, it has to allow your deck's address for scripts and frames.
+
+**The Telegram card says another program is reading the bot's messages.** Something else uses the same bot.
+Stop it, or make a new bot for this page.
+
+**The Telegram card says Telegram no longer accepts the token.** The token was replaced or revoked in
+@BotFather. Paste the new one and press **Connect**.
 
 **Visitors see "The agent needs a restart".** The agent hasn't been restarted since the deck was updated.
 Restart it. The same cause shows in the console as "This agent needs an update before you can write to its
@@ -959,7 +1240,8 @@ are sent again when pages reconnect.
 Public agents → Visitor line**, or the agent's own **Replies at once → At most**.
 
 **A visitor sees "That's all for today".** Their code's day (or the page's) is spent. It resets the next day.
-Raise the code's limits in **Edit…**, or the page's in **Settings**.
+Raise the code's limits in **Edit…**, or the page's in **Settings**. On a creator's page, their plan's day for
+visitors may be spent: see [Your allowances](creators-and-studio.md#your-allowances).
 
 **"This page has taken all the new visitors it can today."** **New visitors a day** is reached. Codes visitors
 already have keep working.
@@ -1006,5 +1288,10 @@ Changed for visitors:
 - `image_vision` is offered when the agent can see pictures, held to the person's own files.
 - `browser` is offered on a visitor's turn for their own Chrome only, with the actions in
   [The visitor's own Chrome](#the-visitors-own-chrome).
+- `a2a` (since 0.9.5) is offered on a visitor's turn when their code opens more of your agents that may be
+  asked: `list`, `send` and `check`, for those agents only. It never reaches the agents you added under
+  Connections.
+- `ocr_pdf`, `ocr_image` and `visualize` (since 0.9.5) work on the visitor's own files. One `ocr_pdf` call
+  reads at most 30 pages.
 - The [connected tools](#connected-systems-for-visitors) you ticked reach a visitor's turn as MCP tools.
 - `glob` without a folder searches the visitor's own files.

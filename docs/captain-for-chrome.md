@@ -5,7 +5,7 @@ Code: `browser-extension/chrome/` (the extension), `captain_claw/flight_deck/bro
 (the deck side; `browser_recordings.py` for recordings), `flight-deck/src/components/BrowserPairDialog.tsx` and
 `components/connections/BrowserConnection.tsx` (pairing and Connections → Browser).
 
-The extension is at **0.13.0** (`manifest.json`), shipped with Captain Claw 0.9.4. Since 0.9.0 (Captain Claw
+The extension is at **0.14.0** (`manifest.json`), shipped with Captain Claw 0.9.5; 0.9.4 shipped 0.13.0. Since 0.9.0 (Captain Claw
 0.9.3), which brought the [robot-check hand-over](#a-robot-check-handed-to-the-person) and the
 [playbook chips and store](#in-the-panel-chips-the-store-the-shelf):
 
@@ -26,6 +26,10 @@ The extension is at **0.13.0** (`manifest.json`), shipped with Captain Claw 0.9.
   their conversation there.
 - **0.13.0**: on a public page's connection, the visitor can turn on **Let <agent> use this browser**, so the
   page's agent reads sites that block it, in tabs of its own while they watch.
+- **0.14.0**: a web page in a browser window that an agent works through [Captain for Mac](captain-for-mac.md)
+  goes on here. The deck asks the extension in that same browser whether one of its windows shows the address;
+  if so, it opens the same address in the agent's tab group, and the person's tab isn't touched. Captain for
+  Windows doesn't hand pages over yet.
 
 On the deck side (no extension change): a site that blocks the headless browser goes on in the person's
 Chrome, and Flight Deck's kiosk sidebar has a **Chrome extension** row with a status dot and an **Activity**
