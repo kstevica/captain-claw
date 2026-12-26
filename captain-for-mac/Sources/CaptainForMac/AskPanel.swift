@@ -108,7 +108,6 @@ final class PanelAsker: NSObject, Asker {
         let row = NSStackView()
         row.orientation = .horizontal
         row.spacing = 8
-        row.addArrangedSubview(hint)
         let gap = NSView()
         gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(gap)
@@ -121,7 +120,8 @@ final class PanelAsker: NSObject, Asker {
             row.addArrangedSubview(b)
         }
 
-        let text = NSStackView(views: [title, detail])
+        // The hint has a line of its own: beside the buttons there was no room for all of it.
+        let text = NSStackView(views: [title, detail, hint])
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = 6

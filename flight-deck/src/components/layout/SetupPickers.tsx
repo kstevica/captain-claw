@@ -552,7 +552,7 @@ const ago = (epoch: number) => {
   const s = Math.max(0, Date.now() / 1000 - epoch)
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`
   if (s < 86400) return `${Math.round(s / 3600)} h ago`
-  return `${Math.round(s / 86400)} days ago`
+  return `${plural(Math.round(s / 86400), 'day')} ago`
 }
 
 /** The person's knowledge bases, each attached to the agent with a click (and detached again):

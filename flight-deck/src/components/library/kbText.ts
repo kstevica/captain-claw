@@ -7,7 +7,7 @@ export const ago = (epoch: number) => {
   if (s < 90) return 'just now'
   if (s < 3600) return `${Math.round(s / 60)} min ago`
   if (s < 86400) return `${Math.round(s / 3600)} h ago`
-  return `${Math.round(s / 86400)} days ago`
+  return `${plural(Math.round(s / 86400), 'day')} ago`
 }
 
 export const primaryBtn = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-violet-600 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-violet-500 disabled:opacity-50'
