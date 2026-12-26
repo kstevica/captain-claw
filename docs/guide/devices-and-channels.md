@@ -192,16 +192,16 @@ In Flight Deck, **Connections → Browser → Recordings** shows each recording'
 
 ## Getting Captain for Mac and Captain for Windows
 
-Two small apps do for the whole computer what Captain for Chrome does for the browser. Both need a Flight Deck to talk to. What you can get today:
+Two small apps do for the whole computer what Captain for Chrome does for the browser. Both need a Flight Deck to talk to, and agents that work your computer need Flight Deck 0.9.5 or newer. Get them from **Connections → Browser** in Flight Deck, or here:
 
-| App | Ready to download | Build it from a checkout |
+| App | Download | Build it from a checkout |
 |---|---|---|
-| **Captain for Mac** | [0.1.1](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.1.1), for macOS 14 and later. It asks about your screen, by typing or voice, and shows the answer. It has none of what is marked **0.2.0** on this page. | **0.2.0**: on a Mac with Xcode, run `./build.sh` in `captain-for-mac/`. It makes `out/Captain for Mac.app` and `out/Captain-for-Mac.zip`. |
-| **Captain for Windows** | No release yet. | On a PC with Windows 10 22H2 or Windows 11 and the .NET 10 SDK, run `powershell -ExecutionPolicy Bypass -File build.ps1` in `captain-for-windows\`. It makes `out\Captain for Windows.exe` and `out\Captain-for-Windows.zip`. |
+| **Captain for Mac** | [0.2.0](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.2.0), for macOS 14 and later, Apple silicon and Intel. | On a Mac with Xcode, run `./build.sh` in `captain-for-mac/`. It makes `out/Captain for Mac.app` and `out/Captain-for-Mac.zip`. |
+| **Captain for Windows** | [0.2.0](https://github.com/kstevica/captain-claw/releases/tag/win-v0.2.0), for 64-bit Windows. Tried on Windows 11, not on Windows 10. | On a PC with Windows 10 22H2 or Windows 11 and the .NET 10 SDK, run `powershell -ExecutionPolicy Bypass -File build.ps1` in `captain-for-windows\`. It makes `out\Captain for Windows.exe` and `out\Captain-for-Windows.zip`. |
 
-A deck hands out what was built in its own checkout: with the zip (and the `.json` beside it) in that app's `out` folder, **Connections → Browser** has **Download Captain for Mac** or **Download Captain for Windows**. Without a build, the Mac button gives the 0.1.1 release, and the Windows card says the deck has no build yet. `FD_MAC_APP_URL` and `FD_WIN_APP_URL` name another `https://` address to send people to.
+**Download Captain for Mac** and **Download Captain for Windows** in **Connections → Browser** give you the build in the deck's own checkout when there is one (the zip and the `.json` beside it, in that app's `out` folder), else the release above. `FD_MAC_APP_URL` and `FD_WIN_APP_URL` name another `https://` address to send people to; empty turns that download off.
 
-A build you make without a certificate is for the computer you made it on. On another Mac you press **Open Anyway** in System Settings → Privacy & Security; on another PC SmartScreen warns first. Each app's README says how to sign one.
+Neither download is signed with a certificate yet, so the first time you open it the system stops you: on a Mac press **Open Anyway** in System Settings → Privacy & Security, on a PC choose **More info → Run anyway**. Do that only for a copy from the release above or from your own deck. Each release has a `.sha256` file to check the zip against. Each app's README says how to sign a build of your own.
 
 Captain for Windows is not the desktop Flight Deck installer. [The desktop app](getting-started.md#the-desktop-app) is a whole Flight Deck on your computer; Captain for Windows is a small app that connects to a Flight Deck you already have.
 

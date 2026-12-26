@@ -434,7 +434,7 @@ over the folder Chrome loaded and presses **Reload** in `chrome://extensions`.
 | `FD_LLM_RELAY` | the console's setting | `1` or `0` decides the model relay for the deck. |
 | `FD_A2A_BLOCK_SECONDS` | `100` | How long an A2A caller that waits for the answer is kept waiting before it gets the task to check later (5 to 600). |
 | `FD_SETUP_PAUSE_S` | `5` | Seconds between the parts of a read and an exam's calls when nobody picks. `0` for none. It replaces `FD_SETUP_TOKENS_PER_MIN`. |
-| `FD_WIN_APP_URL` | empty | An `https://` address to send people to for Captain for Windows when the deck has no build of its own. |
+| `FD_WIN_APP_URL` | the GitHub release | An `https://` address to send people to for Captain for Windows when the deck has no build of its own. |
 | `SONIOX_TTS_WS_URL`, `SONIOX_STT_WS_URL`, `SONIOX_STT_RT_MODEL` | Soniox's own | The addresses for live speech and the live speech-to-text model. |
 
 **91 built-in tools** per agent (90 in the desktop app): `mac` and `a2a` are new.

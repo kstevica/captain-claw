@@ -173,7 +173,7 @@ set PYTHONUTF8=1
 ## Going live and shipping (W6)
 
 ```
-powershell -ExecutionPolicy Bypass -File build.ps1 [-Version 0.1.0] [-CertThumbprint <sha1> | -Pfx <file.pfx>] [-TimestampUrl <url>]
+powershell -ExecutionPolicy Bypass -File build.ps1 [-Version 0.2.0] [-CertThumbprint <sha1> | -Pfx <file.pfx>] [-TimestampUrl <url>]
 powershell -ExecutionPolicy Bypass -File checks\release_check.ps1 [-Release] [-Exe <path to Captain for Windows.exe>]
 CaptainForWindows --about
 CaptainForWindows --selftest-ship [--signed <a signed copy of the exe>] [--verbose]

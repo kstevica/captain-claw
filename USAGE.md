@@ -7308,7 +7308,7 @@ Flight Deck uses environment variables:
 | `FD_PUBLIC_FILE_LINK_MAX_DAYS` | `30` | **NEW in 0.8.8.** The longest a link may last; `0` lets links never expire. At start-up, links made before 0.8.8 (which never expired) get an end date 30 days after they were made, at least a week away, and their owners are told on the Line |
 | `FD_USAGE_FINISH_MINUTES` | `30` | **NEW in 0.8.8.** One message past a spent daily allowance goes through when the person's agents worked this recently, so a job isn't cut off one step from the end (never for scheduled tasks; a reset gives it back); `0` turns it off |
 | `FD_MAC_APP_URL` | the GitHub release | **NEW in 0.8.8.** Where Connections → Browser → *Download Captain for Mac* goes when this checkout has no build of its own (`captain-for-mac/out/`); only `https://` URLs; empty turns the download off. See [Getting the two apps](#getting-the-two-apps) |
-| `FD_WIN_APP_URL` | (empty) | **NEW in 0.9.5.** The same for *Download Captain for Windows* (`captain-for-windows/out/`); only `https://` URLs |
+| `FD_WIN_APP_URL` | the GitHub release | **NEW in 0.9.5.** The same for *Download Captain for Windows* (`captain-for-windows/out/`); only `https://` URLs; empty turns the download off |
 | `FD_CORS_ORIGINS` | (deck's own origins) | Extra browser origins allowed to call the deck. Since 0.8.0 the default is no longer `*`; `*` is the explicit legacy opt-out |
 | `FD_LOCKDOWN` | (unset) | `1` = hosted mode: agent shared secret required even from loopback, host-filesystem routes off, `Secure` refresh cookie |
 | `FD_BOTPORT_URL`, `FD_BOTPORT_DECK_NAME`, `FD_BOTPORT_KEY`, `FD_BOTPORT_SECRET`, `FD_BOTPORT_EXPOSE`, `FD_BOTPORT_ACCEPT_FROM`, `FD_BOTPORT_ALLOW_OUTBOUND`, `FD_BOTPORT_MAX_CONCURRENT`, `FD_BOTPORT_DENY_TOOLS`, `FD_BOTPORT_ENABLED`, `FD_BOTPORT_NO_PROXY`, `FD_BOTPORT_OUTBOUND_USERS` | (unset) | The deck's BotPort link to other Flight Decks, pinned by environment (otherwise Admin console → BotPort). See [docs/botport-deployment.md](docs/botport-deployment.md). Since 0.8.8 agents on the other decks are listed and reachable only for admins and their agents; `FD_BOTPORT_OUTBOUND_USERS=1` (or Console → Network → **Every user's agents too**) opens them to every user |
@@ -8357,13 +8357,13 @@ Two small apps connect a person's computer to Flight Deck: Captain for Mac and C
 
 ### Getting the two apps
 
-| App | Ready to download | Built from a checkout |
+| App | Download | Built from a checkout |
 |---|---|---|
-| **Captain for Mac** (macOS 14 or later) | [0.1.1](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.1.1): asks about the screen, by typing or voice. It has nothing else of this section | **0.2.0**: `captain-for-mac/build.sh`, on a Mac with Xcode |
-| **Captain for Windows** (Windows 11; meant for Windows 10 22H2 too, not tried there) | None yet | `captain-for-windows/build.ps1`, on a PC with the .NET 10 SDK |
+| **Captain for Mac** (macOS 14 or later) | [0.2.0](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.2.0) | `captain-for-mac/build.sh`, on a Mac with Xcode |
+| **Captain for Windows** (64-bit; tried on Windows 11, not on Windows 10) | [0.2.0](https://github.com/kstevica/captain-claw/releases/tag/win-v0.2.0) | `captain-for-windows/build.ps1`, on a PC with the .NET 10 SDK |
 
-- A deck hands out the build in its own checkout (`captain-for-mac/out/`, `captain-for-windows/out/`) at **Connections → Browser**. Without one, the Mac button gives 0.1.1 and the Windows card says there is none. `FD_MAC_APP_URL` and `FD_WIN_APP_URL` name another address.
-- A build that isn't signed is stopped the first time: on a Mac press **Open Anyway** in System Settings → Privacy & Security; on a PC **More info → Run anyway**.
+- **Connections → Browser** hands out the build in the deck's own checkout (`captain-for-mac/out/`, `captain-for-windows/out/`), else these releases. `FD_MAC_APP_URL` and `FD_WIN_APP_URL` name another address.
+- Neither app is signed with a certificate yet, so the system stops it the first time: on a Mac press **Open Anyway** in System Settings → Privacy & Security; on a PC **More info → Run anyway**.
 - Captain for Windows isn't the [desktop Flight Deck](docs/guide/getting-started.md#the-desktop-app): it connects to a Flight Deck you already have.
 - **Connect:** in the app's settings, **Flight Deck**, type the deck's address, press **Connect** and approve the code in the browser. To ask about the screen, hold **fn** (Mac) or **Right Ctrl** (Windows) for 3 seconds.
 

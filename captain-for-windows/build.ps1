@@ -15,7 +15,7 @@ Build "Captain for Windows.exe" (one file) and the zip a deck hands out, into ou
 
   -TimestampUrl <url>   the timestamp server, http://timestamp.digicert.com unless given; "" for none (a
                         signature without a timestamp stops holding when its certificate runs out)
-  -Version 0.1.0        dotted numbers; -Build defaults to the time now (yyyyMMddHHmm)
+  -Version 0.2.0        dotted numbers; -Build defaults to the time now (yyyyMMddHHmm)
   -FrameworkDependent   a small exe that needs the .NET 10 Desktop Runtime on the PC. For checking the
                         build on a PC without the self-contained runtime packs; not for handing out.
 
@@ -25,7 +25,7 @@ out\Captain-for-Windows-<version>.zip and .zip.sha256 (for a GitHub release tagg
 checks\release_check.ps1 says whether a build is fit to hand out.
 #>
 param(
-    [string]$Version = $(if ($env:VERSION) { $env:VERSION } else { '0.1.0' }),
+    [string]$Version = $(if ($env:VERSION) { $env:VERSION } else { '0.2.0' }),
     [string]$Build = $(if ($env:BUILD) { $env:BUILD } else { (Get-Date).ToString('yyyyMMddHHmm') }),
     [string]$CertThumbprint = '',
     [string]$Pfx = '',

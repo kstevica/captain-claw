@@ -110,16 +110,15 @@ More you can do with it (settings below start off, unless noted):
 
 ### Getting the apps
 
-<!-- RELEASE DECISION: change this section if mac-v0.2.0 and a win-v release are published with 0.9.5 -->
-- **Captain for Mac 0.2.0** (macOS 14 or later, Apple silicon and Intel): build it from a checkout with
-  `captain-for-mac/build.sh`. The version you can download today is 0.1.1. It still answers questions about
-  your screen, but has none of the above.
-- **Captain for Windows** (x64; tried on Windows 11): build it from a checkout with
-  `captain-for-windows/build.ps1`. It's a small app beside the clock, not the desktop app that installs
+- **[Captain for Mac 0.2.0](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.2.0)**
+  for macOS 14 or later, Apple silicon and Intel.
+- **[Captain for Windows 0.2.0](https://github.com/kstevica/captain-claw/releases/tag/win-v0.2.0)**
+  for 64-bit Windows; tried on Windows 11. It's a small app beside the clock, not the desktop app that installs
   Flight Deck.
-- A deck that runs from that checkout offers the build under **Connections → Browser**.
-- Neither app is signed by a store or a certificate yet, so macOS and Windows warn you the first time you open
-  it.
+- Your deck links to both under **Connections → Browser**.
+- Neither app is signed with a certificate yet, so the first time you open it the system stops you. On a Mac,
+  press **Open Anyway** in System Settings → Privacy & Security. On a PC, choose **More info → Run anyway**.
+- Coming from Captain for Mac 0.1.1? macOS asks for the app's permissions again.
 
 The [devices guide](https://github.com/kstevica/captain-claw/blob/main/docs/guide/devices-and-channels.md)
 goes through every setting.

@@ -70,14 +70,14 @@ per deck address, listed in Connections → Browser beside browsers.
 
 ## Where it's published
 
-Which version you can download today, and how to build a newer one:
+Where to download it, and how to build it yourself:
 [Getting Captain for Mac and Captain for Windows](guide/devices-and-channels.md#getting-captain-for-mac-and-captain-for-windows).
 
 A GitHub release is tagged `mac-v<version>` and is a prerelease, never "latest", so the desktop app's update check
 never sees it. It holds `Captain-for-Mac-<version>.zip`, its `.sha256`, and `Captain-for-Mac.zip` under a fixed
 name. `/fd/clip/mac-app.zip` serves the checkout's own build, else redirects to `MAC_APP_RELEASE_URL`
-(`FD_MAC_APP_URL` overrides; empty = none). For Windows the same is `/fd/clip/win-app.zip` and `FD_WIN_APP_URL`,
-with no release address set yet.
+(`FD_MAC_APP_URL` overrides; empty = none). For Windows the same is `/fd/clip/win-app.zip`,
+`WIN_APP_RELEASE_URL` and `FD_WIN_APP_URL`, with releases tagged `win-v<version>`.
 
 ## Known limits
 

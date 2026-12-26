@@ -60,7 +60,7 @@ First run starts onboarding. For a single agent in the terminal or the browser, 
 
 Share a base with people to use or to edit, put bases in groups, query their spreadsheets as tables, or make one from a data room's anonymized files. **→ [Knowledge bases guide](docs/guide/knowledge-bases.md)**
 
-**Agents that use your computer.** With **Captain for Mac** 0.2.0 or the new **Captain for Windows**, ask an agent to do something in an app (*"put these totals in Sheet3 and make the header bold"*) and watch it press, type and drag. It's off until you turn it on, it asks for each app, it asks again before it sends, deletes or pays, and it pauses when you touch the window. Say it out loud, let it work while you're out, or show it a task once. Both apps are built from a checkout for now. **→ [Devices guide](docs/guide/devices-and-channels.md)**
+**Agents that use your computer.** With **Captain for Mac** 0.2.0 or the new **Captain for Windows**, ask an agent to do something in an app (*"put these totals in Sheet3 and make the header bold"*) and watch it press, type and drag. It's off until you turn it on, it asks for each app, it asks again before it sends, deletes or pays, and it pauses when you touch the window. Say it out loud, let it work while you're out, or show it a task once. Download it for [Mac](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.2.0) or [Windows](https://github.com/kstevica/captain-claw/releases/tag/win-v0.2.0). **→ [Devices guide](docs/guide/devices-and-channels.md)**
 
 **Creators.** People who aren't admins can publish agents too, in **Studio**, an app of their own, inside limits, terms and an audit log the admin controls. **→ [Creators and Studio guide](docs/guide/creators-and-studio.md)**
 

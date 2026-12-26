@@ -2431,7 +2431,7 @@ def extension_note(yours: str) -> dict:
 
 # Captain for Mac as published on GitHub (its own release, never "latest": the
 # desktop app reads latest for its updates). A new app version moves this.
-MAC_APP_RELEASE_URL = "https://github.com/kstevica/captain-claw/releases/download/mac-v0.1.1/Captain-for-Mac.zip"
+MAC_APP_RELEASE_URL = "https://github.com/kstevica/captain-claw/releases/download/mac-v0.2.0/Captain-for-Mac.zip"
 
 
 def mac_app_url() -> str:
@@ -2549,16 +2549,15 @@ async def mac_app_download():
 
 
 # Captain for Windows as published on GitHub: its own releases are tagged ``win-v*`` and are prereleases, never
-# "latest" (the desktop app reads latest for its updates). None is published yet, so a deck without its own build
-# hands out nothing until a release moves this.
-WIN_APP_RELEASE_URL = ""
+# "latest" (the desktop app reads latest for its updates). A new app version moves this.
+WIN_APP_RELEASE_URL = "https://github.com/kstevica/captain-claw/releases/download/win-v0.2.0/Captain-for-Windows.zip"
 _WIN_RELEASE_VERSION_RE = re.compile(r"/win-v(\d+(?:\.\d+){0,3})/")
 _win_app_seen: tuple[tuple[str, float, int], dict] | None = None
 
 
 def win_app_url() -> str:
     """Where a deck without its own build sends people for Captain for Windows:
-    ``FD_WIN_APP_URL`` (empty = nowhere), else the GitHub release (none yet)."""
+    ``FD_WIN_APP_URL`` (empty = nowhere), else the GitHub release."""
     import os
 
     url = os.environ.get("FD_WIN_APP_URL", WIN_APP_RELEASE_URL).strip()
