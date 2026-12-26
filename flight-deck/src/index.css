@@ -104,6 +104,9 @@
 .fd-file-markdown a { color: #a78bfa; text-decoration: underline; text-underline-offset: 2px; }
 .fd-file-markdown a:hover { color: #c4b5fd; }
 .fd-file-markdown ul, .fd-file-markdown ol { margin: 0.5em 0; padding-left: 1.5em; }
+.fd-file-markdown ul { list-style: disc; }
+.fd-file-markdown ol { list-style: decimal; }
+.fd-file-markdown .task-list-item { list-style: none; } /* its checkbox is its mark */
 .fd-file-markdown li { margin-bottom: 0.3em; }
 .fd-file-markdown li > ul, .fd-file-markdown li > ol { margin: 0.2em 0; }
 .fd-file-markdown code { background: rgba(63,63,70,0.5); padding: 0.15em 0.4em; border-radius: 4px; font-size: 0.88em; color: #a7f3d0; }

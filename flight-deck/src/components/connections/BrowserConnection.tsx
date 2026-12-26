@@ -30,17 +30,18 @@ const ACTIONS: [string, string][] = [
   ['Watch it · Remember', 'a daily check; facts kept for later'],
 ]
 
-// A connected Mac and its agents: whether it lends its hands, what an agent is
-// doing there now, and Stop. Switching it on, answering for an app and letting
-// a stopped agent again happen at the Mac only.
-function MacHandsLine({ id, hands, onStop }: { id: string; hands: MacActivity | null; onStop: (agent: string) => void }) {
+// A connected Mac or PC and its agents: whether it lends its hands, what an agent
+// is doing there now, and Stop. Switching it on, answering for an app and letting
+// a stopped agent again happen at that computer only.
+function MacHandsLine({ id, pc, hands, onStop }: { id: string; pc: boolean; hands: MacActivity | null; onStop: (agent: string) => void }) {
   if (!hands) return null
+  const kind = pc ? 'PC' : 'Mac'
   const mac = hands.macs.find((m) => m.id === id)
   if (!mac) {
     return (
       <div className="mt-0.5 text-[11px] text-zinc-500">
-        Agents can't use this Mac now — it lends its hands while Captain for Mac is open there with{' '}
-        <b className="text-zinc-400">Settings › Hands › Agents can use this Mac</b> switched on.
+        Agents can't use this {kind} now — it lends its hands while {pc ? 'Captain for Windows' : 'Captain for Mac'} is open there with{' '}
+        <b className="text-zinc-400">Settings › Hands › Agents can use this {kind}</b> switched on.
       </div>
     )
   }
@@ -49,7 +50,7 @@ function MacHandsLine({ id, hands, onStop }: { id: string; hands: MacActivity | 
   return (
     <div className="mt-1 space-y-1">
       <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
-        <Hand className="h-3 w-3" /> Your agents can use this Mac — each app only after you say so there.
+        <Hand className="h-3 w-3" /> Your agents can use this {kind} — each app only after you say so there.
       </div>
       {mac.locked && (
         <div className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400">
@@ -85,7 +86,7 @@ function MacHandsLine({ id, hands, onStop }: { id: string; hands: MacActivity | 
       )}
       {mac.stopped.length > 0 && (
         <div className="text-[11px] text-amber-600 dark:text-amber-400">
-          Stopped there: {mac.stopped.join(', ')}. Only you let it again, at the Mac (Settings › Hands).
+          Stopped there: {mac.stopped.join(', ')}. Only you let it again, at the {kind} (Settings › Hands).
         </div>
       )}
       {now.length === 0 && last && (
@@ -352,7 +353,7 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
                       Connected {when(b.created_at)} · last used {when(b.last_used_at)}
                       {b.version ? ` · ${b.kind !== 'desktop' ? 'extension' : b.os === 'windows' ? 'Captain for Windows' : 'Captain for Mac'} ${b.version}` : ''}
                     </div>
-                    {b.kind === 'desktop' && <MacHandsLine id={b.id} hands={hands} onStop={(agent) => stopAgent(b.id, agent)} />}
+                    {b.kind === 'desktop' && <MacHandsLine id={b.id} pc={b.os === 'windows'} hands={hands} onStop={(agent) => stopAgent(b.id, agent)} />}
                     {b.kind === 'desktop' && b.os === 'windows' && b.version_state === 'update' && (
                       <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
                         Version {winVersion} is ready —{' '}
