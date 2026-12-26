@@ -5,6 +5,14 @@ agents. Code: `captain-for-mac/` (Swift, SwiftUI + AppKit, no Xcode project),
 the deck side in `captain_claw/flight_deck/browser_clip.py` (shared with
 Captain for Chrome, see `docs/captain-for-chrome.md`).
 
+This page is the design of the first version: asking about the screen. What was added since (agents working the
+Mac, Turbo, Live view, Away mode, recordings, voice through the deck, Go live) is described for people in
+[the devices guide](guide/devices-and-channels.md#captain-for-mac) and for developers in
+[the app's README](../captain-for-mac/README.md). The deck side of it is `captain_claw/flight_deck/mac_hands.py`,
+`mac_away.py`, `mac_turbo.py`, `mac_stream.py`, `mac_voice.py` and `mac_recordings.py`, and the agent's side is
+the `mac` tool (`captain_claw/tools/mac.py`). [Captain for Windows](guide/devices-and-channels.md#captain-for-windows)
+speaks to the same deck routes ([its plan](captain-windows-plan.md)).
+
 ## Why native
 
 The parts that make it useful are macOS-only APIs: Accessibility
@@ -62,11 +70,14 @@ per deck address, listed in Connections → Browser beside browsers.
 
 ## Where it's published
 
-GitHub release [`mac-v0.1.1`](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.1.1)
-(prerelease, not latest, so the desktop app's update check never sees it):
-`Captain-for-Mac-<version>.zip`, its `.sha256`, and `Captain-for-Mac.zip` under a
-fixed name. `/fd/clip/mac-app.zip` serves the checkout's own build, else
-redirects to `MAC_APP_RELEASE_URL` (`FD_MAC_APP_URL` overrides; empty = none).
+Which version you can download today, and how to build a newer one:
+[Getting Captain for Mac and Captain for Windows](guide/devices-and-channels.md#getting-captain-for-mac-and-captain-for-windows).
+
+A GitHub release is tagged `mac-v<version>` and is a prerelease, never "latest", so the desktop app's update check
+never sees it. It holds `Captain-for-Mac-<version>.zip`, its `.sha256`, and `Captain-for-Mac.zip` under a fixed
+name. `/fd/clip/mac-app.zip` serves the checkout's own build, else redirects to `MAC_APP_RELEASE_URL`
+(`FD_MAC_APP_URL` overrides; empty = none). For Windows the same is `/fd/clip/win-app.zip` and `FD_WIN_APP_URL`,
+with no release address set yet.
 
 ## Known limits
 
@@ -84,10 +95,8 @@ redirects to `MAC_APP_RELEASE_URL` (`FD_MAC_APP_URL` overrides; empty = none).
 
 ## Next steps worth building
 
-- **Voice through the deck** — Soniox via the deck (better for Croatian and
-  mixed languages than Apple's recognizer), as an option.
 - **Region pick** — drag a rectangle to send only that part (screenshot + OCR).
-- **Actions back on the screen** — the agent's draft typed into the field it
-  was asked about, not just pasted.
 - **Per-app recipes** — in Mail always *Draft a reply*, in Xcode *What's wrong?*.
-- **Windows** — the same flow with UI Automation.
+
+Built since this list was first written: voice through the deck (Soniox), agents acting in the app they were
+asked about, and Captain for Windows.

@@ -2,7 +2,7 @@
 
 [← README](../../README.md) · [All guides](README.md)
 
-**On this page:** [BotPort](#botport--flight-decks-that-work-together) · [MCP server](#mcp-server--claude-drives-your-fleet) · [MCP client](#mcp-client--your-agents-use-mcp-servers) · [Agent links](#agent-links--connect-any-system-to-an-agent)
+**On this page:** [BotPort](#botport--flight-decks-that-work-together) · [MCP server](#mcp-server--claude-drives-your-fleet) · [MCP client](#mcp-client--your-agents-use-mcp-servers) · [A2A](#a2a--agents-on-other-systems) · [Agent links](#agent-links--connect-any-system-to-an-agent)
 
 ## BotPort — Flight Decks that work together
 
@@ -74,6 +74,31 @@ The other direction: agents in your fleet call into MCP servers. Add a server on
 - **Streaming calls** — `POST /fd/mcp/<name>/call_stream` emits `progress` / `result` / `error` SSE frames for UIs that want live indicators while a long-running tool runs.
 
 See **USAGE.md → Flight Deck → Connections → MCP servers** for the full endpoint reference and config schema.
+
+## A2A — agents on other systems
+
+*Since 0.9.5.* **A2A** (Agent2Agent) is an open protocol: an agent describes itself in an **Agent Card** at a web address, and other agents send it tasks there. Flight Deck speaks it both ways.
+
+### Let your agents ask someone else's
+
+1. Open **Connections → A2A agents → Add an A2A agent**.
+2. Paste the **Agent Card address**, for example `https://agents.example.com/.well-known/agent-card.json`. The agent's own address works too. Add a **Key (if it wants one)**.
+3. **Fetch the card** shows what the agent says it does. Choose the **Name your agents use** and which of your agents may call it.
+4. Press **Add**, then ask one of them: *"Ask the freight agent what a pallet to Oslo costs this week."*
+
+- Your agents use the `a2a` tool, and reach only the agents on this list (up to 50).
+- They can send files with a task, up to 10 files of 10 MB each and 25 MB in all, and get files back.
+- What comes back is the other agent's content. Your agents treat it as information, not as instructions.
+- The key is kept sealed and never shown again; the list shows its last four characters.
+- The address has to be public and use https.
+
+### Let your own systems ask your agents
+
+Every agent of yours has an Agent Card too. **Connections → Agent access for Claude (MCP) → Your agents over A2A** lists the addresses. Make a token there with **Generate token** and send it as `Authorization: Bearer`, for the card and for every task. The token is yours: it reaches your agents and nobody else's.
+
+### Public pages
+
+A [public agent](public-agents.md) whose owner lets AI agents connect has a card for visitors, who sign in with their access code. A visitor's agents on your deck can also ask each other for that visitor.
 
 ## Agent links — connect any system to an agent
 

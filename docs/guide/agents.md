@@ -18,9 +18,29 @@ Mix providers freely — each session independently selects its model.
 | LiteRT (on-device) | `.litertlm` Gemma models running locally via an isolated subprocess worker |
 | OpenRouter | 200+ models via meta-router |
 
-## 89 built-in tools
+## 91 built-in tools
 
-Shell, file I/O, web fetch/search, browser automation, PDF/DOCX/XLSX/PPTX extraction, image generation (DALL-E), OCR, vision, TTS, STT, email (SMTP/Mailgun/SendGrid), Google Workspace (Drive, Docs, Sheets, Slides, Gmail, Calendar), Microsoft 365 (Outlook mail, Calendar, OneDrive), Jev calibrated judgments (TypeSafe AI), Soniox speech in and out (`audio`), public file links, topic switching by asking (`sessions`), a read-only Telegram inbox, the StopWatch's background picture, bill payments (opt-in), WhatsApp file delivery, intentions (proactive future actions), desktop automation, screen capture with voice commands, persistent cross-session memory (todos, contacts, scripts, APIs, playbooks), datastore (SQLite tables with protection rules), deep memory (Typesense), Basna (read and start multi-agent ensemble runs), helpers that are copies of the agent (`team`), personality system, cron scheduling, BotPort fleet discovery, the records of apps made for an agent's visitors and members (`apps`), a public page visitor's memory and scheduled tasks (`visitor_memory`, `visitor_schedule`), and Termux (Android).
+Shell, file I/O, web fetch/search, browser automation, PDF/DOCX/XLSX/PPTX extraction, image generation (DALL-E), OCR, vision, TTS, STT, email (SMTP/Mailgun/SendGrid), Google Workspace (Drive, Docs, Sheets, Slides, Gmail, Calendar), Microsoft 365 (Outlook mail, Calendar, OneDrive), Jev calibrated judgments (TypeSafe AI), Soniox speech in and out (`audio`), public file links, topic switching by asking (`sessions`), a read-only Telegram inbox, the StopWatch's background picture, bill payments (opt-in), WhatsApp file delivery, intentions (proactive future actions), desktop automation, the owner's own Mac or PC (`mac`), other people's agents over A2A (`a2a`), screen capture with voice commands, persistent cross-session memory (todos, contacts, scripts, APIs, playbooks), datastore (SQLite tables with protection rules), deep memory (Typesense), Basna (read and start multi-agent ensemble runs), helpers that are copies of the agent (`team`), personality system, cron scheduling, BotPort fleet discovery, the records of apps made for an agent's visitors and members (`apps`), a public page visitor's memory and scheduled tasks (`visitor_memory`, `visitor_schedule`), and Termux (Android).
+
+New in 0.9.5:
+
+| Tool | What it does |
+|---|---|
+| `mac` | Looks at and works the apps on the owner's own Mac or PC, through [Captain for Mac](devices-and-channels.md#captain-for-mac) or [Captain for Windows](devices-and-channels.md#captain-for-windows): read a window, press, fill, type, pick a menu command, scroll, drag, take a picture, pass a file. With several computers connected, `machine` names one. The computer decides what is allowed, app by app, and nothing works until the owner switches it on there. Refused for members of a shared agent, visitors and helpers. |
+| `a2a` | Asks agents that other people run, over the A2A protocol: `list`, `card`, `send` (a message and up to 10 of the agent's files), `check`, `cancel`. It reaches only the agents the owner added in [Connections → A2A agents](botport-and-mcp.md#a2a--agents-on-other-systems). On a public page, a visitor's agents can use it to ask that visitor's other agents, and no one else's. |
+
+That makes **91 built-in tools** per agent (90 in the desktop app, which has no Captain Swarm). `visitor_memory` and `visitor_schedule` are hidden on every turn but a visitor's, and `apps` on every turn but a visitor's or member's with a live app.
+
+Also new in 0.9.5:
+
+- **[Knowledge bases](knowledge-bases.md).** `knowledge` searches the bases attached to the agent beside its own documents, and `within` keeps a search to one base. A search returns 5 passages, 10 at most. `datastore` reads a base's spreadsheets as tables named `kb:<table>`, read-only.
+- **More steps for a long job.** `drive_level` has `more_steps`: from 70% of a turn's step limit the agent may ask for more, up to 1,000 (`drive.max_turn_steps`; `0` turns it off). Not at Drive **Relaxed**, and only on the owner's turns.
+- **Replies are checked against what ran.** An agent that says it did something, with no tool call behind it, is sent back to do it or to say it didn't. After work on your Mac or PC, a count of the real actions goes under the reply. This catches many false claims, not all of them.
+- **Thinking has a ceiling.** A call that thinks in circles, or past 16,000 characters at Low, 48,000 at Medium or 120,000 at High, is stopped and asked again without thinking. Turns that start in Captain for Mac or Captain for Windows run at **Low** unless you set a level for them.
+- **A tool call written as text** (`<tool_call>…`), as some local models do, no longer ends the turn. The call runs, or goes back to the model.
+- **Scripts.** `shell` shows a running script's latest line in the chat, keeps the start and the end of long output, and returns the last lines when a script runs out of time.
+- **Files.** `vfs` has `copy` (`overwrite=true` to replace). `edit` takes files up to 10 MB (it was 500 KB). A row added to a CSV whose number of fields doesn't match the header is refused, with its line number.
+- **Members and visitors** of an agent get `docx`, `xlsx`, `pptx`, `ocr_pdf`, `ocr_image` and `visualize` too, on their own files.
 
 New in 0.9.4:
 
@@ -31,7 +51,7 @@ New in 0.9.4:
 | `visitor_memory` | A [public page](public-agents.md) visitor's notes, up to 30 of 280 characters, read by every one of the owner's agents that visitor talks to: `remember`, `update`, `forget`, `list`. The agent keeps what the visitor says is worth keeping, never guesses, passwords or card numbers. Only on a visitor's turn. |
 | `visitor_schedule` | A visitor's own scheduled tasks ("every weekday at 8, …"): `create`, `list`, `pause`, `resume`, `delete`. Up to 5 per visitor, at most hourly, in the visitor's time zone. They never show in the deck's scheduler, task board or exports. Only on a visitor's turn. |
 
-That makes **89 built-in tools** per agent (88 in the desktop app, which has no Captain Swarm). `visitor_memory` and `visitor_schedule` are hidden on every turn but a visitor's, and `apps` on every turn but a visitor's or member's with a live app.
+That made **89 built-in tools** per agent (88 in the desktop app).
 
 Also new in 0.9.4:
 

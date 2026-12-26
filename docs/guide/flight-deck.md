@@ -188,6 +188,16 @@ Flows are written as code or in a visual Builder, compiled from plain English, s
 
 The chat-first view your team's non-admins live in is a complete place to work.
 
+**New in 0.9.5:**
+
+- **How full the context is.** A ring with a percentage in the chat header shows how much of the model's context window the agent's last request used. It turns amber at 70% and red at 90%. Click it to see what fills the window (messages, tools, instructions, skills, memory), how much is **Free space**, and at what size older messages are summarised. It appears after the agent's first reply.
+- **Today knows which agents you use.** Agents are listed under **Used in the last two weeks** and **Earlier** (five, then **Show N more**). Each has a line of what you **Talked about** and a line of what it **Can** do. An agent that is asleep isn't woken for it. On a phone, Today has a tile of its own.
+- **More → Knowledge bases**: documents read once and searched by many of your agents. See [Knowledge bases](knowledge-bases.md).
+- **A script says how it's going.** While an agent runs a script, its latest line shows under the busy line. A silent one says every 30 seconds that it's still running, and for how long.
+- **A long job can take more steps.** From 70% of a turn's step limit an agent may raise it, up to 1,000 steps, and the chat says so: "Step limit for this turn raised 240 → 340: …", with what is left to do. More steps cost more tokens. It never happens at Drive **Relaxed**, or on a turn that isn't the owner's.
+- **What was done on your computer.** After a turn that used [your Mac or PC](devices-and-channels.md#during-a-run-and-after-it), a line under the reply counts the actions that really ran.
+- **The File and Data libraries** group the agents in their filter as **Active**, **Sleeping** and **Offline**, with the shared folders after them.
+
 **New in 0.9.4:**
 
 - **[Team up](#team-up)**: an agent splits a task among helpers, copies of itself, and the **Team** panel opens beside the chat.
@@ -334,18 +344,33 @@ New in 0.8.4: **⋯ → Onboarding** gets an agent ready for the job, on one pag
 
 **Way of working: your material goes in.**
 
-- Up to 12 documents by drag and drop, upload or from the File library (PDF, Word, Excel, PowerPoint, CSV, Markdown, text, HTML; up to 3,000 PDF pages each), each with how the agent should use it, plus instructions of your own.
+- Up to 500 documents in one go (0.9.5; 12 before, and 100 in [Studio](creators-and-studio.md)), from **This computer**, **Shared folders** (a file, a subfolder or a whole folder) or the **File library**. PDF, Word, Excel, PowerPoint, CSV, Markdown, text and HTML, up to 3,000 PDF pages each. Say how the agent should use each one, and add instructions of your own.
 - **A knowledge base that costs no tokens.** Every document reaches the agent whole: an overview, parts under 200 KB and a map of its sections. Semantic memory indexes `knowledge/` first, and the `knowledge` tool searches and reads it. Install `captain-claw[pdf]` for PDFs with headings and tables.
-- **A reading budget.** Quick (60k tokens), Standard (250k) or Deep (1M). Material over the budget is read by its most instructive sections, chosen without a model and pulled towards an optional **Focus on**.
-- **Read in the background, by the agent's own model, with thinking off.** Closing the dialog or restarting Flight Deck doesn't stop it, and the bell says when it's ready. Steps stay small, calls are paced, and rate limits are waited out.
-- **You review it**: rules, what to ask about first, skills, facts, templates and a glossary, each with its source. A longer read keeps more, up to 150 rules, 30 skills, 1,000 facts, 30 ask-first items, 20 templates and 400 terms.
+- **How much to read.** Quick (60k tokens), Standard (250k), Deep (1M) or, since 0.9.5, **All of it**, with no ceiling. Material over the budget is read by its most instructive sections, chosen without a model and pulled towards an optional **Focus on**. What isn't read is still searchable.
+- **Read in the background, by the agent's own model, with thinking off.** Closing the dialog or restarting Flight Deck doesn't stop it, and the bell says when it's ready. Steps stay small, and rate limits are waited out. **Pause between parts** (0.9.5: None, or 1 to 20 seconds; 5 unless you pick) is for a provider that limits tokens per minute.
+- **You review it**: rules, what to ask about first, skills, facts, templates and a glossary, each with its source. Since 0.9.5 everything the read finds is kept; only skills stop, at 256 for an agent.
 - **Spreadsheets become tables**: one datastore table per sheet, with no model involved.
 - **Read the rest later**: each document tracks which sections were read, and only the unread part costs tokens.
 - **Add to it or replace it**, on new and existing agents. Learned facts and the agent's own files stay either way. "Put this in your knowledge" keeps a file from chat.
+- **Start over** (0.9.5): **Materials → Reset…** removes what its setups gave the agent. Tick **Also what it was taught** and **Also its exams** to remove those too, then press **Reset knowledge**. It can't be undone. What an admin taught it, its conversations and its memory stay.
+- **One set of documents for several agents** (0.9.5): make a [knowledge base](knowledge-bases.md) and attach it in **Materials**, in place of adding the same files to each agent.
 
 **Lessons.** A setup's rules, ask-first items and facts are the agent's lessons, each with its source and who taught it. *Always in mind* stays in the instructions; *When it matters* reaches the agent with the messages it bears on, picked by words and by meaning, at most 6 items and 1,800 characters a turn. Add, reword or remove them here, or use **Save as a lesson** on a chat message.
 
 **Exams.** Quick (10 questions), Standard (25), Deep (60) or Marathon (120), on all documents or the ones you tick. Flight Deck writes the questions, asks them through the agent's real chat on a private lane that keeps nothing, and grades every answer point by point. A wrong answer says why: it didn't look, looked in the wrong place, found it and got it wrong, or made things up. **Teach it this** makes it a lesson, **Read the parts it missed** queues those documents, and asking again shows better or worse.
+
+**Exams in a loop** (0.9.5). The agent sits one exam after another and is taught in between, with nobody watching:
+
+1. Pick **How many exams** (2, 5, 10, 20 or 50) and **Questions in each** (up to 120).
+2. **Teach it what it gets wrong** turns every answer that isn't right into a lesson after each exam.
+3. **Then ask again**: **Don't**, **What it was taught** or **Every question**. It shows whether the teaching stuck.
+4. **Stop early** ends the loop when an exam scores 80, 90, 95 or 100%.
+
+The form says about how many tokens and how long it will take; every question costs model calls. You can close the dialog: the loop goes on, and the bell says when it ends. If Flight Deck restarts, the loop stops where it was, and **Continue** goes on from there.
+
+**Progress over all exams** charts them: **Accuracy**, **Loss** or **Perplexity**, **Why answers went wrong** and **Did the teaching stick?**. New questions are charted apart from the ones asked again, so knowing isn't mistaken for remembering. The last 40 exams are kept whole.
+
+On a deck with accounts, teaching has a daily token allowance of its own for everyone who isn't an admin; see [Running a deck for a team](#running-a-deck-for-a-team).
 
 **Practice.** Give it a real task, or take one of three suggested from its documents. Nothing is sent or kept. **Good**, or **Fix it**: the correction becomes a lesson and it tries again.
 
@@ -414,6 +439,8 @@ New in 0.9.0: an agent can hand a piece of work to another of your agents and ca
 - **Limits**: no handing to itself or back along the chain, at most 4 agents in a chain, 60 hand-overs per owner a day, the owner's token allowance, and **Colleagues it may hand work to** in each agent's **⋯ → Identity & email**.
 - **Identity & email** also gives an agent a role, its own inbox and the names it answers to, so email meant for it becomes its task; see [Agents in your inbox](devices-and-channels.md#agents-in-your-inbox).
 
+**Files come back with the answer** (0.9.5). When an agent asks another of your agents and the answer names files it made, Flight Deck brings them along: up to 5 files, 25 MB each, saved with the asking agent. Only between your own agents. If an answer names a file that isn't there, Flight Deck says so under it. For more or bigger files, use a shared folder; the `vfs` tool can now `copy` a file there.
+
 Only on the owner's own turns under Flight Deck. Design: [docs/agent-colleagues-plan.md](../agent-colleagues-plan.md).
 
 ## Agent families
@@ -473,11 +500,16 @@ New in 0.8.3: the **tool-call register** records every tool call every agent on 
 
 - **Admin console** (0.8.1) — `<deck>/console/<page>`: an overview with a setup checklist, model tier sets and team keys, archetypes, deck-wide connections, users with invitations and the waitlist, usage and daily plan limits, branding and sign-up settings. Admins start there.
 - **Multi-user Auth & teams** — JWT authentication, admin dashboard, rate limiting, and quotas; owner-scoped routes, per-user Google/Microsoft, team tier sets, shared agents, and a kiosk mode (0.8.0); invitations by email, a waitlist, password changes, branding and daily plan limits per user (0.8.1).
-- **Connections** — One tab per service: Google, Microsoft, ChatGPT, Antigravity, MCP Servers, WhatsApp, Telegram, Browser, Deep memory, Jev — each person connects their own accounts, and an agent only ever gets its owner's token. **Browser** (0.8.8) has the [Captain for Chrome](devices-and-channels.md#captain-for-chrome) extension and [Captain for Mac](devices-and-channels.md#captain-for-mac) to download, and lists the browsers and Macs connected to you. *Agent access for Claude (MCP)* issues the personal access tokens the HUD and the devices use too.
+- **Connections** — One tab per service: Google, Microsoft, ChatGPT, Antigravity, MCP Servers, A2A agents, WhatsApp, Telegram, Browser, Deep memory, Jev — each person connects their own accounts, and an agent only ever gets its owner's token. **Browser** (0.8.8) has the [Captain for Chrome](devices-and-channels.md#captain-for-chrome) extension, [Captain for Mac](devices-and-channels.md#captain-for-mac) and [Captain for Windows](devices-and-channels.md#captain-for-windows) ([how to get them](devices-and-channels.md#getting-captain-for-mac-and-captain-for-windows)), and lists the browsers, Macs and PCs connected to you. *Agent access for Claude (MCP)* issues the personal access tokens the HUD and the devices use too.
+- **A2A agents** (0.9.5) — **Connections → A2A agents** adds agents that other people run, for your own agents to ask, and your agents can be asked the same way. See [A2A](botport-and-mcp.md#a2a--agents-on-other-systems).
 - **MCP Connections** — Add Model Context Protocol servers (HTTP or stdio) once and every entitled agent in the fleet picks up their tools — no per-agent config. Phase 2 adds stdio transport for `npx`/`uvx`-shipped servers, per-agent allowlists, hot tool-list reload over SSE, and streaming tool calls.
 - **Activity** (0.9.0) — **Console → Activity** (`/console/activity`): who is using the deck, who has gone quiet, who never started, and whether you've written to them. A bar per day for what each person typed on any channel (their agents' own work shows faint and never counts), **Write** from your own Gmail or Outlook (*Message* or *Ask for feedback*), and **Mark as written** for a call, WhatsApp or a chat in person. With Gmail read access it shows your mail with each person too: dates and subjects only, kept 10 minutes in memory.
 - **Users page** (0.8.5) — last login with sorting, tokens used this month and all time, and **Ask for feedback**, an editable email from your own Gmail or Outlook.
 - **Branding** — the deck's name and logo on the sign-in page and, since 0.8.3, in the browser tab.
+- **Sign-up** (0.9.5) — **Console → Settings → Sign-up → Anyone can sign up** opens the deck to new accounts without a restart. Off by default. It comes with limits: 100 new accounts a day, no throwaway addresses, domains you name, and **Confirm the email first**. The details are in [docs/team-deployment.md](../team-deployment.md#what-095-changes-for-a-team-deck).
+- **Training allowance** (0.9.5) — reading documents, exams and practice count against **Training AI tokens a day**, apart from the chat allowance: 2 million on the free plan, 10 million on premium, no limit on enterprise. Change it under **Usage & limits**. Admins have no limit.
+- **Agents that use too much memory** (0.9.5) — **Console → Settings → Agents → Restart agents that use too much memory**, on by default. An agent whose memory, with the browser and programs it started, climbs past the limit is restarted, and its owner gets a note in the bell and in the agent's chat. The limit is a quarter of the server's memory, 1 GB at least; or pick 1 to 32 GB, or turn it off. After three restarts in an hour the agent stays off until its owner starts it. Docker agents are left alone.
+- **Model relay** (0.9.5) — **Console → Settings → Agents → Model relay**, off by default. The deck's agents send their model calls through one shared LiteLLM instead of each loading its own, about 150 MB less memory per agent. Agents follow the switch when they restart. Not for Docker agents or the desktop app.
 - **Admin fixes** (0.9.0) — a deck without sign-in (the desktop app's) applies its console Settings (branding, deck name, Docker); **Make it a company archetype** (since 0.9.4 it keeps an onboarded agent's documents, lessons, skills and exam); Plan limits shows only the limits the deck enforces, and limit messages say to ask the admin; **deleting a user stops and removes their agents, folders and chats**; an empty deck asks for **Create the admin account**; waitlist approvals can go **into kiosk mode**; **Recent activity** reads as sentences with people's names, and **Reset today** is recorded.
 - **Confinement** (0.8.4) — with sign-in on, agents stay in their own files, non-admins' agents don't run code or drive the host, hosted apps and host folders are admin-only, and team keys are masked for non-admins and go only to the team's endpoints. See the [checklist](../team-deployment.md#what-the-launch-hardening-changed-08x).
 
@@ -498,7 +530,9 @@ Account creation and password checks no longer stall the deck when many people s
 
 ## Public agents
 
-New in 0.9.4. An admin can give one of their agents a page of its own, such as `https://deck.example.com/a/front-desk`, for people who have no account on the deck: they open it with a code you give them, or with no code at all, and chat with the agent in a chat of their own. Off until the deck sets `FD_PUBLIC_AGENTS=1` and `FD_AGENT_SHARING=1`, with sign-in on and HTTPS. The **Public console** shows what visitors did; **Console → Public agents** lists every public agent on the deck. Everything about it is in [Public agents](public-agents.md).
+New in 0.9.4. An admin can give one of their agents, and since 0.9.5 a [creator](creators-and-studio.md) one of theirs, a page of its own, such as `https://deck.example.com/a/front-desk`, for people who have no account on the deck: they open it with a code you give them, or with no code at all, and chat with the agent in a chat of their own. Off until the deck sets `FD_PUBLIC_AGENTS=1` and `FD_AGENT_SHARING=1`, with sign-in on and HTTPS. The **Public console** shows what visitors did; **Console → Public agents** lists every public agent on the deck. Everything about it is in [Public agents](public-agents.md).
+
+**Creators** (0.9.5) are people on the deck who aren't admins and may publish agents. It's off until an admin chooses **Everyone** or **Selected users** under **Console → Settings → Creators**. They work in **Studio** (`/studio`), a simpler app with only their agents, their pages and their usage. See [Creators and Studio](creators-and-studio.md).
 
 ## Serving decks
 

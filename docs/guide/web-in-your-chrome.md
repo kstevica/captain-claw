@@ -6,6 +6,8 @@ New in 0.9.2. Your agents can read a LinkedIn profile, a post on X, or any page 
 
 For LinkedIn and X, the short version is: **Web pages** on **Every page** for `linkedin.com, x.com, twitter.com`, and **Web searches** on **Google**. The steps are below, and [LinkedIn and X](#linkedin-and-x) explains why.
 
+**New in 0.9.5, Captain for Chrome 0.14.0.** When an agent works your Mac and the window in hand shows a web page, the page goes on here: Flight Deck asks this browser whether one of its windows shows that address, and if so the agent gets the same address in a tab of its own. Your own tab stays as it is. It needs **Agents can use this browser** on, and [Captain for Mac](devices-and-channels.md#agents-working-your-mac) 0.2.0 on the same computer. Captain for Windows doesn't do this yet: there an agent works the browser's window itself.
+
 **New in 0.9.4, Captain for Chrome 0.13.0.** One browser can stay connected to [several Flight Decks](#several-flight-decks-in-one-browser). When a site blocks the deck's own browser, the page [goes on in your Chrome](#a-blocked-site-goes-on-in-your-chrome). A playbook asks for what it needs in one dialog before it starts, with suggested answers you take with **Tab**. Flight Deck's sidebar shows [what agents are doing in your Chrome](#watching-from-flight-deck), and **Disconnect** in the panel works again.
 
 **New in 0.9.3, Captain for Chrome 0.9.0.** A robot check is handed to you and the agent goes on once you answer it; see [A robot check: you answer it, the agent goes on](#a-robot-check-you-answer-it-the-agent-goes-on). The panel also has [playbooks](#playbooks-in-the-panel) for the site in front of you.
@@ -25,7 +27,7 @@ Your choice covers every agent you own. One agent can be kept out in its config;
 
 ## What you need
 
-- **Captain for Chrome 0.13.0** (the one 0.9.4 ships), connected to your deck, in Chrome, Edge, Brave or Arc (Chromium 116+). Searches need at least 0.6.0, page reads 0.7.0, the robot-check hand-over and playbooks 0.9.0, several decks 0.10.0, and the `browser` tool's `read` 0.11.0. To set it up the first time, see [Captain for Chrome](devices-and-channels.md#captain-for-chrome).
+- **Captain for Chrome 0.14.0** (the one 0.9.5 ships), connected to your deck, in Chrome, Edge, Brave or Arc (Chromium 116+). Searches need at least 0.6.0, page reads 0.7.0, the robot-check hand-over and playbooks 0.9.0, several decks 0.10.0, the `browser` tool's `read` 0.11.0, and taking over a web page from Captain for Mac 0.14.0. To set it up the first time, see [Captain for Chrome](devices-and-channels.md#captain-for-chrome).
 - **Chrome running**, with the extension connected. No window has to be in front.
 - **You, signed in** to LinkedIn, X or whichever site you want read, in that same Chrome.
 - For page reads, **Work on every site without asking** on in the extension, or **Allow** pressed when the panel asks. Searches need only the search engine's own site.
@@ -235,7 +237,7 @@ Three engines are left out on purpose:
 
 1. Look at the **Web searches** card in **Profile**: its status line says what's missing.
 2. Check that an engine is picked on the card, not **Off — Flight Deck's search service**.
-3. Check the extension's version: 0.6.0 or later, 0.13.0 recommended. It's at the bottom of the panel's **Settings**, and on the browser's row in **Connections → Browser**.
+3. Check the extension's version: 0.6.0 or later, 0.14.0 recommended. It's at the bottom of the panel's **Settings**, and on the browser's row in **Connections → Browser**.
 4. In the panel's **Settings → Web searches**, **Run my agents' web searches here, on <engine>** must be on. **Not in this browser** turns it off; turn it on again there.
 5. Chrome has to be running, with the extension connected to the deck.
 6. Just turned it on? Give it a minute. Was the deck just updated? The agent needs a restart too.
@@ -248,14 +250,14 @@ Three engines are left out on purpose:
 2. Check **Only these sites**: the site the agent was given must be on it, or be a subdomain of an entry. `x.com` doesn't cover `twitter.com`.
 3. Check that you're signed in to that site in the same Chrome the extension runs in.
 4. In the panel, **Work on every site without asking** is on, and so is the **Settings → Web pages** switch.
-5. Check the extension's version: 0.7.0 or later, 0.13.0 recommended.
+5. Check the extension's version: 0.7.0 or later, 0.14.0 recommended.
 6. Check the agent isn't stopped in the panel.
 7. Read the result's first line. `[Read in the person's own Chrome …]` means your Chrome read it, and the site showed you the wall too. Without that line, the deck read it.
 
 ## For admins
 
 - **Deploy.** Pull the update, **restart Flight Deck** (the new routes and the **Profile** cards), then **restart the agents** (the new paths in `web_search` and `web_fetch`). Restart Flight Deck first: an agent that finds a deck without the new routes doesn't ask again for four minutes.
-- **The extension.** Each person updates Captain for Chrome to 0.13.0 (0.9.4's copy) and reloads it, as in [What you need](#what-you-need). From 0.5.1 on, the panel says when it's behind. **Connections → Browser** shows each browser's version, with a note when it's behind or ahead of the deck's copy. An extension older than 0.5.1 can't show the note itself.
+- **The extension.** Each person updates Captain for Chrome to 0.14.0 (0.9.5's copy) and reloads it, as in [What you need](#what-you-need). From 0.5.1 on, the panel says when it's behind. **Connections → Browser** shows each browser's version, with a note when it's behind or ahead of the deck's copy. An extension older than 0.5.1 can't show the note itself.
 - **Older extensions** keep working for clips and the browser tool. They don't offer searches or page reads, so agents fall back to the deck. The 0.7.2 that 0.9.2 shipped closes a tab that shows a robot check instead of handing it over, and has no playbooks. The 0.9.0 that 0.9.3 shipped connects to one deck only, can't **Disconnect** from the side panel, and reads pages for the `browser` tool's `read` one at a time.
 - **Per person, off by default.** Nothing changes until a person picks an engine or a page mode. There's no deck-wide switch; keep an agent out with `via_chrome: false`.
 - **Keep the search service.** The fallback is still the agent's `tools.web_search.provider` (Brave by default; Tavily, You.com or Keenable). It answers whenever a person's Chrome can't, so keep its key.

@@ -8,7 +8,7 @@ anonymizes all of it into one vault. Claude reads the anonymized copies through 
 answers and files back through the same connector, and Flight Deck puts the real names back, for you
 alone, on the deck.
 
-**On this page:** [What a data room is](#what-a-data-room-is) · [Before you start (admin)](#before-you-start-admin) · [Make a room](#make-a-room) · [Review before Claude sees it](#review-before-claude-sees-it) · [Connect Claude](#connect-claude) · [Working in Claude](#working-in-claude) · [Getting results back](#getting-results-back) · [Limits and tips](#limits-and-tips)
+**On this page:** [What a data room is](#what-a-data-room-is) · [Before you start (admin)](#before-you-start-admin) · [Make a room](#make-a-room) · [Review before Claude sees it](#review-before-claude-sees-it) · [Connect Claude](#connect-claude) · [Working in Claude](#working-in-claude) · [Getting results back](#getting-results-back) · [Your own agents on a room](#your-own-agents-on-a-room) · [Limits and tips](#limits-and-tips)
 
 ## What a data room is
 
@@ -606,6 +606,14 @@ Check that conversation, then click **Got it**.
 The room's vault is also on the **Anonymize** page as *Data room · Project Falcon · …*, and each token's
 history shows what went out to Claude and what came back.
 
+## Your own agents on a room
+
+Since 0.9.5 your deck's agents can work with a room too, not only Claude. Release the files, then open
+**Knowledge bases** in the kiosk and click **From a data room**. The released files are copied, in tokens,
+into a [knowledge base](knowledge-bases.md#from-a-data-room) that you attach to an agent on any model. The
+agent answers in tokens, and **Real names** under its reply shows it with the names, to you alone. The copy
+doesn't follow the room: click **Copy again** on the base after a new run or a release.
+
 ## Limits and tips
 
 ### What can still slip
@@ -650,7 +658,9 @@ that code and the trusted model both miss, and that the vault never learns, reac
 The bin icon in the room's bar opens **Delete Project Falcon?**. The room's originals, anonymized copies
 and text are deleted from the deck; a folder on the deck's machine is never touched. **Delete its vault
 too** is ticked by default: the real names behind the tokens go with it, and nothing Claude made from this
-room can be put back afterwards. Then click **Delete**. It can't be undone.
+room can be put back afterwards. Then click **Delete**. It can't be undone. A
+[knowledge base](knowledge-bases.md#from-a-data-room) made from the room stays, in tokens; delete it
+separately.
 
 ### Fixed limits
 
