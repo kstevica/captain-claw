@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Callable
 import httpx
 
 from captain_claw.exceptions import LLMAPIError, LLMError
+from captain_claw.line_reader import read_line
 from captain_claw.llm import reasoning
 from captain_claw.llm.thinking_watch import ThinkingWatch
 from captain_claw.llm.vision import (
@@ -3389,7 +3390,8 @@ class ClaudeCLIProvider(LLMProvider):
 
         streamed = False
         try:
-            async for raw_line in proc.stdout:
+            # One JSON event per line; those with the whole reply can be long.
+            while raw_line := await read_line(proc.stdout):
                 line = raw_line.decode("utf-8", "replace").strip()
                 if not line:
                     continue
@@ -5529,7 +5531,7 @@ class LiteRTProvider(LLMProvider):
                 return
             while True:
                 try:
-                    line = await stream.readline()
+                    line = await read_line(stream)
                 except Exception as e:  # pylint: disable=broad-exception-caught
                     log.warning(
                         "litert-lm CLI stream read failed",
@@ -5546,7 +5548,7 @@ class LiteRTProvider(LLMProvider):
                     log.info(
                         "litert-lm CLI",
                         stream=label,
-                        line=stripped,
+                        line=stripped[:65_536],
                     )
 
         drain_out = asyncio.create_task(_drain(proc.stdout, stdout_chunks, "stdout"))
