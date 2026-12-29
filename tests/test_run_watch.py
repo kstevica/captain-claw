@@ -18,7 +18,7 @@ import pytest
 
 from captain_claw import proc_stats, run_watch
 from captain_claw.llm import LLMResponse, Message
-from captain_claw.tools.registry import ToolExecutionError, ToolRegistry
+from captain_claw.tools.registry import ToolRegistry
 from captain_claw.tools.shell import ShellTool
 
 PY = sys.executable
@@ -235,7 +235,7 @@ async def test_a_long_command_announces_itself_and_reports(quick):
     assert agent.frames[-1]["tool"] == ""                         # …and says when it is over
     source, text = agent.said[0]
     assert source == "watch" and text.startswith("Still running after") and "Nothing printed yet" in text
-    assert "It is stopped in" in text                             # the registry's own limit
+    assert "It is stopped if it prints nothing for another" in text   # the shell's limit, which a line restarts
     assert run_watch.current(agent) is None
     n = len(agent.said)
     await asyncio.sleep(0.4)
@@ -269,8 +269,8 @@ async def test_an_unwatched_turn_is_left_alone(quick):
 
 async def test_a_stopped_command_ends_the_watch_too(quick):
     agent = _Agent()
-    with pytest.raises(ToolExecutionError):
-        await _run(agent, "exec sleep 20", timeout=1)
+    result = await _run(agent, "exec sleep 20", timeout=1)
+    assert not result.success and "timed out after 1s" in result.error
     assert run_watch.current(agent) is None and agent.frames[-1]["tool"] == ""
 
 
@@ -398,3 +398,23 @@ async def test_the_agent_learns_what_the_person_was_told_once(quick):
     note = run_watch.asked_note(agent)
     assert "how far?" in note and "It is on step 3." in note
     assert run_watch.asked_note(agent) == ""
+
+
+async def test_a_running_command_names_its_silence_as_what_stops_it():
+    """Not the tool runner's own limit: that one lies past the longest a
+    command may take, so it never ends a command that is still printing."""
+    agent = _Agent()
+    task = asyncio.create_task(_run(agent, "echo one; sleep 1; echo two; exec sleep 20", timeout=15))
+    try:
+        await _until(lambda: run_watch.current(agent) and run_watch.current(agent).printed == 1)
+        call = run_watch.current(agent)
+        await asyncio.sleep(0.6)
+        seconds, silent = call.stops_in()
+        assert silent and 13 < seconds < 14.6
+        await _until(lambda: call.printed == 2)       # a line restarts the count
+        seconds, silent = call.stops_in()
+        assert silent and seconds > 14.6
+        runner = call.deadline.at - asyncio.get_running_loop().time()
+        assert runner > call.wall_limit - call.elapsed + 30
+    finally:
+        await _stop(task)
