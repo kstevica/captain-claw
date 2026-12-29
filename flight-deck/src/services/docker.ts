@@ -229,6 +229,8 @@ export interface ProcessInfo {
   /** In a turn right now, by its own account: working even when no chat with
    *  it is open here (its parent set it to work, a scheduled task, a channel). */
   busy?: boolean
+  /** What other agents gave it and it hasn't answered yet: whose work, how far along. */
+  handed?: import('../components/agents/handedWork').HandedWork[]
   /** The agent group the deck asks for it ("First Mate" for a factory's
    *  workers): placed there once, never again once the owner moves it out. */
   group?: string

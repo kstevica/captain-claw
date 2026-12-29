@@ -172,6 +172,7 @@ import { useChromeActivity } from './useChromeActivity'
 import type { ChromeActivity } from '../../services/browserClip'
 import { useIsMobile } from '../../hooks/useMediaQuery'
 import { NetworkBadge, networkShareAction } from '../agents/NetworkShare'
+import { workingFor } from '../agents/handedWork'
 import { dockerShareKey, processShareKey, useNetworkShareStore } from '../../stores/networkShareStore'
 
 // ── Simple layout ────────────────────────────────────────────────────
@@ -208,6 +209,8 @@ interface SimpleAgent {
   asleep?: boolean
   /** In a turn by its own account (Flight Deck asks it), chat open here or not. */
   busy?: boolean
+  /** The agent whose work it is on, when another agent gave it some. */
+  workingFor?: string
   /** One of yours (process or Docker): the agent_ref you share it by ("⋯" → Share…). */
   agentRef?: string
   /** Shared with you: its agent_ref, and whose it is. */
@@ -271,6 +274,9 @@ function stateLabel(a: SimpleAgent): string {
   if (a.state === 'stopped') return a.kind === 'local' ? 'Offline' : 'Stopped'
   return a.kind === 'local' ? 'Checking…' : 'Unknown'
 }
+
+/** A working agent's line: whose work it is on, when another agent gave it some. */
+const busyLine = (a: SimpleAgent | null) => (a?.workingFor ? `Working for ${a.workingFor}…` : 'Working…')
 
 /** Under an agent's name in the list: one word for its state (the tooltip says more). */
 function rowState(a: SimpleAgent): string {
@@ -636,7 +642,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         state, reachable: (state === 'running' || !!p.asleep) && !!p.web_port,
         host: 'localhost', port: p.web_port, auth: p.web_auth || '',
         startKey: p.slug, managed: isManagedProcess(p),
-        asleep: !!p.asleep, busy: !!p.busy, agentRef: p.agent_ref || undefined,
+        asleep: !!p.asleep, busy: !!p.busy, workingFor: workingFor(processes, p.slug) || undefined, agentRef: p.agent_ref || undefined,
         parent: p.parent ? `proc-${p.parent}` : undefined,
         role: p.role, madeFor: p.made_for || undefined, factory: p.factory || undefined, madeBy: p.made_by || undefined,
       })
@@ -2710,7 +2716,7 @@ function AgentsColumn({
             const unread = !!info?.unread && !active && !busy
             const subtitle = adopt ? (adopt.refusal || `Put ${adopt.from} under ${a.name}`)
               : isBooting ? 'Starting…'
-                : busy ? 'Working…'
+                : busy ? busyLine(a)
                   : shared && a.state === 'running' ? `Shared by ${a.ownerName || 'another user'}`
                     : a.state === 'running' && a.reachable && a.description ? a.description : rowState(a)
             const { style: dragStyle, ...dragRest } = drag
@@ -3270,7 +3276,7 @@ function PhoneLayout({
             <div className="min-w-0">
               <div className="truncate text-[15px] font-semibold text-zinc-100">{a?.name || activeSessionName}</div>
               <div className="truncate text-[11px] text-zinc-500">
-                {info?.busy ? 'Working…' : a ? (a.kind === 'shared' ? `Shared by ${a.ownerName || 'another user'}` : stateLabel(a)) : ''}
+                {info?.busy ? busyLine(a) : a ? (a.kind === 'shared' ? `Shared by ${a.ownerName || 'another user'}` : stateLabel(a)) : ''}
               </div>
             </div>
           </div>
@@ -3450,7 +3456,7 @@ function PhoneLayout({
                     </span>
                     <span className="block truncate text-xs text-zinc-500">
                       {isBooting ? 'Starting…'
-                        : busy ? 'Working…'
+                        : busy ? busyLine(a)
                           : shared && a.state === 'running' ? `Shared by ${a.ownerName || 'another user'}`
                             : a.state === 'running' && a.reachable && a.description ? a.description : rowState(a)}
                     </span>

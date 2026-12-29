@@ -1187,7 +1187,7 @@ class TestDelegateRelay:
         assert note["content"].endswith("[Error from Target] boom")
         note = await self._run(udeck, _peer("content", mode="silent"), timeout=0.5)
         assert note["content"].startswith("[Delegated result from Target] ")
-        assert "[Timeout] Target did not finish within 0s" in note["content"]
+        assert "[Timeout] Nothing heard from Target for 0s" in note["content"]
 
 
 # ── Flows: the header goes to the next AGENT step, never to a person ─────

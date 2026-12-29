@@ -62,6 +62,8 @@ import { useLessonInbox } from '../../stores/lessonInboxStore'
 import { isManagedAgent } from '../../utils/managedAgents'
 import { AttachmentChip } from './AttachmentChip'
 import { AgentPicture } from './AgentPicture'
+import { HandedWorkStrip } from './HandedWorkStrip'
+import { handedAround } from './handedWork'
 import { SendToTeamButton, TeamCard, TeamFollowUp, TeamPanel, TeamPill } from './team/TeamUp'
 import { continuableTeam, useTeamStore } from '../../stores/teamStore'
 import { ImageLightbox, MarkdownImage } from './ImageLightbox'
@@ -648,6 +650,9 @@ export function ChatPanel({ variant = 'default' }: { variant?: 'default' | 'simp
           trailing={isMobile ? queueToggle : undefined}
         />
       )}
+
+      {/* Work agents gave each other: what this one waits for or is on, and the way to it. */}
+      {!shared && <HandedWorkStrip key={session.containerId} agentId={session.containerId} lane={session.lane} busy={session.busy} />}
 
       {/* Today's plan allowance; when it's spent the composer stays closed */}
       <PlanUsageBar simple={simple} />
@@ -1871,6 +1876,9 @@ function ConversationMenu({ agentId, activeLane, lanes, shared, anchor, onClose 
   const { isMobile } = useIsMobile()
   const sessions = useChatStore((s) => s.sessions)
   const setActiveLane = useChatStore((s) => s.setActiveLane)
+  const processes = useProcessStore((s) => s.processes)
+  // Work another agent gave it runs on Auto, opened here or not.
+  const given = handedAround(processes, agentId.startsWith('proc-') ? agentId.slice(5) : '').to[0]
   const active = sessions.get(laneKey(agentId, activeLane))
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1905,10 +1913,10 @@ function ConversationMenu({ agentId, activeLane, lanes, shared, anchor, onClose 
           <div className="px-2 pb-1 text-[11px] font-medium text-zinc-500">Lanes</div>
           {lanes.map((lane) => {
             const s = sessions.get(laneKey(agentId, lane))
-            const st = laneState(s)
             const on = lane === activeLane
             const auto = lane === LANE_AUTO
-            const about = laneTitle(s?.messages)
+            const st = auto && given && !given.waiting ? { tone: 'running' as const, text: 'Working' } : laneState(s)
+            const about = (auto && given ? `Work from ${given.fromName}` : '') || laneTitle(s?.messages)
               || (auto ? 'Scheduled and automatic runs' : !s ? 'Start a parallel chat' : 'Nothing said yet')
             return (
               <button
