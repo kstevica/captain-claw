@@ -237,6 +237,16 @@ def _configure_fd_logging() -> None:
     _uv_acc = logging.getLogger("uvicorn.access")
     if not any(type(f).__name__ == "QuietPollingFilter" for f in _uv_acc.filters):
         _uv_acc.addFilter(QuietPollingFilter())
+    # httpx logs every outbound request at INFO ("HTTP Request: GET … 200 OK").
+    # The deck's own polling — the relay /health every few seconds, Telegram
+    # getUpdates, Gmail list — made that ~95% of the log (54k /health lines in
+    # one 20 MB file), burying the warnings. Lift httpx/httpcore to WARNING so
+    # the log stays about what went wrong; the app logs its own failures
+    # (Google refresh, IMAP, mail) separately, and uvicorn.access still has
+    # inbound 4xx/5xx. FD_ACCESS_LOG=all keeps every line, as for the polls.
+    if (os.environ.get("FD_ACCESS_LOG") or "").strip().lower() != "all":
+        for _noisy in ("httpx", "httpcore"):
+            logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 
 _configure_fd_logging()

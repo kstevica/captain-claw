@@ -33,6 +33,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from captain_claw.cron import compute_next_run, now_utc, schedule_to_text, to_utc_iso
+from captain_claw.flight_deck import dead_db_skip
 from captain_claw.flight_deck.fd_scheduler import (
     _NO_CACHE,
     _require_scheduler_caller,
@@ -218,18 +219,25 @@ _LAST_STEP = (
 
 
 def _read_rows(slug: str) -> list[sqlite3.Row]:
+    db = _db_path(slug)
+    if dead_db_skip.should_skip(db):
+        return []  # a broken db that never reads: left alone until it changes
     conn = _connect(slug)
     if conn is None:
         return []
     try:
         try:
-            return conn.execute(f"SELECT {_COLUMNS}{_LAST_STEP} FROM cron_jobs").fetchall()
+            rows = conn.execute(f"SELECT {_COLUMNS}{_LAST_STEP} FROM cron_jobs").fetchall()
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc):
+                dead_db_skip.record_ok(db)
                 return []
             # A SQLite without JSON functions: no "running" then.
-            return conn.execute(f"SELECT {_COLUMNS} FROM cron_jobs").fetchall()
+            rows = conn.execute(f"SELECT {_COLUMNS} FROM cron_jobs").fetchall()
+        dead_db_skip.record_ok(db)
+        return rows
     except sqlite3.Error as exc:
+        dead_db_skip.record_fail(db)
         log.debug("agent cron: read failed", slug=slug, error=str(exc)[:200])
         return []
     finally:

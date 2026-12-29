@@ -388,12 +388,15 @@ async def owner_pass(owner: str) -> int:
     n = 0
     for rec in recs:
         key = f"imap:{rec['id']}"
+        if _backing_off(owner, key):
+            continue  # a dead account (bad host, wrong password) waits out this pass
         try:
             got, cur = await asyncio.wait_for(asyncio.to_thread(_imap_read, rec, store.cursor(owner, key)),
                                               _IMAP_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001
-            log.info("Agent mail: IMAP inbox not read", owner=owner, account=rec.get("id"), error=str(exc)[:160])
+            _failed(owner, key, str(exc))
             continue
+        _FAILS.pop((owner, key), None)
         n += await _take(owner, got, team, agents, theirs, own_slug=own.get(str(rec["id"]), ""),
                          own_email=str(rec.get("email") or ""), send_ok=_can_send(rec))
         store.save_cursor(owner, key, cur)

@@ -45,7 +45,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends
 
-from captain_claw.flight_deck import pricing
+from captain_claw.flight_deck import dead_db_skip, pricing
 from captain_claw.flight_deck.admin_routes import require_admin
 from captain_claw.flight_deck.auth import get_db
 from captain_claw.flight_deck.usage_quota import today
@@ -188,12 +188,16 @@ async def sync() -> int:
         marks = await db.get_usage_spend_marks()
         taken = 0
         for slug, (owner, path) in sorted((await asyncio.to_thread(_agents)).items()):
+            if dead_db_skip.should_skip(path):
+                continue  # a broken db that never reads: left alone until it changes
             mark = marks.get(slug, 0)
             try:
                 rows, newest, spoken = await asyncio.to_thread(_read_calls, path, mark)
             except sqlite3.Error as exc:
+                dead_db_skip.record_fail(path)
                 log.debug("Spend: agent not read this pass", slug=slug, error=type(exc).__name__)
                 continue
+            dead_db_skip.record_ok(path)
             if newest != mark:
                 people = await db.deck_people({r["speaker"] for r in spoken})
                 await db.add_usage_spend(slug, owner, rows, newest, visitor_part(spoken, people))
