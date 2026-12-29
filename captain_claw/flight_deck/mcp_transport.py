@@ -43,6 +43,7 @@ import asyncio
 import itertools
 import json
 import os
+import re
 import shutil
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
@@ -50,6 +51,7 @@ from urllib.parse import urlparse
 import httpx
 
 from captain_claw.flight_deck import mcp_client_oauth
+from captain_claw.line_reader import Line, read_line_within
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -492,6 +494,15 @@ class HttpTransport(Transport):
 
 # ── stdio transport ─────────────────────────────────────────────────
 
+# Whose answer a message is, read off its start or its end without parsing it:
+# servers write "id" before the result or as good as last.
+_VERSION = rb'(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?'
+_ID_FIRST = re.compile(rb'\s*\{\s*' + _VERSION + rb'"id"\s*:\s*(\d+)\s*,\s*"(?:result|error)"\s*:')
+_ID_LAST = re.compile(rb',\s*"id"\s*:\s*(\d+)\s*(?:,\s*"jsonrpc"\s*:\s*"2\.0"\s*)?\}\s*\Z')
+# The server's own requests and notifications, and what is no JSON at all.
+_NOT_AN_ANSWER = re.compile(
+    rb'\s*\{\s*' + _VERSION + rb'(?:"id"\s*:\s*(?:\d+|"[^"]*")\s*,\s*)?"method"\s*:|\s*[^\s{\[]')
+
 
 class StdioTransport(Transport):
     """JSON-RPC over a child process's stdin/stdout.
@@ -513,10 +524,13 @@ class StdioTransport(Transport):
     """
 
     # Cap on stdout line length. MCP responses can be large (tool
-    # outputs include base64 images, etc.) so we lift asyncio's default
-    # 64 KiB to something generous. 16 MiB is enough for any sane tool
-    # response without letting a misbehaving child OOM us.
+    # outputs include base64 images, etc.) so this is generous: 16 MiB is
+    # enough for any sane tool response without letting a misbehaving child
+    # OOM us. (Not the stream's own limit: with that at 16 MiB, asyncio may
+    # hold twice as much on top.)
     _STDOUT_LINE_LIMIT = 16 * 1024 * 1024
+    # Its stderr only goes to the debug log.
+    _STDERR_LINE_LIMIT = 64 * 1024
 
     def __init__(self, record: dict[str, Any]) -> None:
         self._record = record
@@ -594,7 +608,6 @@ class StdioTransport(Transport):
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env=full_env,
-                    limit=self._STDOUT_LINE_LIMIT,
                 )
             except FileNotFoundError as exc:
                 raise MCPTransportError(
@@ -668,20 +681,14 @@ class StdioTransport(Transport):
         assert proc.stdout is not None
         try:
             while True:
-                try:
-                    line = await proc.stdout.readline()
-                except asyncio.LimitOverrunError as exc:
-                    log.warning(
-                        "MCP stdio: stdout line exceeded limit; skipping",
-                        bytes=exc.consumed,
-                    )
-                    # Drain the oversized line so we re-sync.
-                    await proc.stdout.readexactly(exc.consumed)
+                line = await read_line_within(proc.stdout, self._STDOUT_LINE_LIMIT)
+                if line.let_go:
+                    self._skip_oversized(line)
                     continue
-                if not line:
+                if not line.start:
                     # EOF — child closed stdout.
                     break
-                stripped = line.strip()
+                stripped = line.start.strip()
                 if not stripped:
                     continue
                 try:
@@ -740,6 +747,26 @@ class StdioTransport(Transport):
                     )
             self._pending.clear()
 
+    def _skip_oversized(self, line: Line) -> None:
+        """A message over the limit is not taken in. The call it answers fails
+        now: requests have no time limit here, it would wait for ever. Where
+        the message doesn't tell whose answer it is, every waiting call does."""
+        log.warning(
+            "MCP stdio: stdout line exceeded limit; skipping",
+            bytes=len(line.start) + line.let_go + len(line.end),
+            command=self.command,
+        )
+        if _NOT_AN_ANSWER.match(line.start):
+            return
+        found = _ID_FIRST.match(line.start) or _ID_LAST.search(line.end[-200:])
+        for key in [int(found.group(1))] if found else list(self._pending):
+            fut = self._pending.pop(key, None)
+            if fut is not None and not fut.done():
+                fut.set_exception(MCPTransportError(
+                    "The MCP server's answer was too large to take in (over "
+                    f"{self._STDOUT_LINE_LIMIT // (1024 * 1024)} MB). Ask it for less at once."
+                ))
+
     async def _stderr_loop(self, proc: asyncio.subprocess.Process) -> None:
         """Drain stderr, logging each line at debug level.
 
@@ -750,10 +777,10 @@ class StdioTransport(Transport):
         assert proc.stderr is not None
         try:
             while True:
-                line = await proc.stderr.readline()
-                if not line:
+                line = await read_line_within(proc.stderr, self._STDERR_LINE_LIMIT)
+                if not line.start:
                     break
-                text = line.decode(errors="replace").rstrip()
+                text = line.text().rstrip()
                 if text:
                     log.debug("MCP stdio stderr", line=text, command=self.command)
         except asyncio.CancelledError:

@@ -41,6 +41,7 @@ from typing import Any
 
 import aiohttp
 
+from captain_claw.line_reader import read_line_within
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +105,10 @@ _DEFAULT_MEM_LIMIT_MB = 512
 # Lines of stderr/stdout to retain in the in-memory ring buffer that
 # feeds the self-repair loop. The on-disk log file holds more.
 _LOG_RING_LINES = 400
+
+# Of one printed line, at most this many bytes go into the ring buffer and
+# the log file; of a longer one the start and the end are kept.
+_LOG_LINE_BYTES = 65_536
 
 # Spawn timeout — how long we wait for the subprocess to create its
 # socket file. Longer than typical aiohttp startup so cold-import-heavy
@@ -435,7 +440,11 @@ class AppRuntime:
         log_path: Path,
         label: str,
     ) -> None:
-        """Read a subprocess stream line-by-line into ring + log file."""
+        """Read a subprocess stream line-by-line into ring + log file.
+
+        Must read on until the stream ends, whatever is printed: with
+        nobody emptying the pipe, the app blocks on its next prints.
+        """
         if stream is None:
             return
         try:
@@ -445,10 +454,10 @@ class AppRuntime:
             log_fh = None
         try:
             while True:
-                line = await stream.readline()
-                if not line:
+                line = await read_line_within(stream, _LOG_LINE_BYTES)
+                if not line.start:
                     break
-                text = line.decode("utf-8", errors="replace").rstrip("\n")
+                text = line.text()
                 ring.append(text)
                 if log_fh:
                     try:

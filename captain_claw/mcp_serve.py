@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from captain_claw import __version__
+from captain_claw.line_reader import read_line
 
 # ---------------------------------------------------------------------------
 # Lazy imports — keep startup fast for stdio handshake
@@ -437,9 +438,10 @@ _NOTIFICATIONS: set[str] = {
 async def _read_message(reader: asyncio.StreamReader) -> dict[str, Any] | None:
     """Read a single JSON-RPC message from stdin.
 
-    MCP stdio transport sends newline-delimited JSON.
+    MCP stdio transport sends newline-delimited JSON. A request may be of any
+    length (a pasted document, base64).
     """
-    line = await reader.readline()
+    line = await read_line(reader)
     if not line:
         return None  # EOF
     try:
