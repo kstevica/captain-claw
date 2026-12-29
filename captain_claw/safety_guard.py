@@ -71,29 +71,49 @@ _URL_PASSWORD_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,30}://[^\s/?#@:'\"]+:([
 #   client_password: str = "…"   API_KEY = '…'   "token": "…"   password: …
 # The whole run of word characters and hyphens is taken at once: what can't start
 # a name is skipped (the "--" of an option), the name is the rest of the run, and
-# a lookahead says whether a keyword is in it.
-_NAMED = (r"[A-Za-z_](?=[\w-]*?(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey"
-          r"|access[_-]?key|private[_-]?key|auth[_-]?key))[\w-]*+")
+# a lookahead in front of it says whether a keyword is anywhere in it. A
+# tokenizer and a secretary are not keywords.
+_NAMED = (r"(?=[\w-]*?(?:password|passwd|passphrase|pwd|secret(?!ar[iy])|token(?!i[sz])|api[_-]?key|apikey"
+          r"|access[_-]?key|private[_-]?key|auth[_-]?key))[A-Za-z_][\w-]*+")
 _ASSIGNED_QUOTED_RE = re.compile(
     rf"(?i)(?<![\w-])(?:(?!\b[A-Za-z_])[\w-])*+(?P<name>{_NAMED})\b[\"']?\s*+"
     r"(?::\s*+[A-Za-z_][\w\[\], .|]*+\s*+)?+[:=]\s*+(?P<q>[\"'])(?P<val>[^\"'\s]{6,}+)(?P=q)")
 # .env style: OPENAI_API_KEY=abcd1234… — an upper-case name and no spaces round
 # "=", so a line of code (prompt_tokens = usage.prompt_tokens) never matches.
 _ASSIGNED_ENV_RE = re.compile(
-    r"(?m)^[ \t]*+(?:export[ \t]++)?(?P<name>[A-Z](?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET|TOKEN"
-    r"|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH_?KEY))[A-Z0-9_]*+)=(?P<q>[\"']?)(?P<val>[^\s\"'()$`,]{8,}+)(?P=q)[ \t]*+$")
+    r"(?m)^[ \t]*+(?:export[ \t]++)?(?P<name>(?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET(?!AR[IY])|TOKEN(?!I[SZ])"
+    r"|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH_?KEY))[A-Z][A-Z0-9_]*+)=(?P<q>[\"']?)(?P<val>[^\s\"'()$`,]{8,}+)(?P=q)[ \t]*+$")
 # A secret-looking name that holds something else: a token count, a file name,
-# an env var's name, a header's name (prompt_tokens, api_key_file, token_url …).
+# an env var's name, a header's name (prompt_tokens, api_key_file, token_url …),
+# a reference that stands in for the secret (secret_ref). Names come here in one
+# spelling (``_snake``), so tokenType and token-type count as token_type.
 _NOT_SECRET_NAME_RE = re.compile(
     r"(?i)tokens|^(?:max|num|n|total|min)_|_(?:file|files|path|env|var|name|url|uri|id|type|len|length|count"
-    r"|limit|size|dir|map|header|field|prompt|hint|label|param|policy|rule|min|max)$")
+    r"|limit|size|dir|map|header|field|prompt|hint|label|param|policy|rule|min|max"
+    r"|ref|alias|username|source|tier|method|class|pattern|regex|prefix|suffix|char|mask)$")
 _COMMON_WORDS = frozenset(
     "password passwd secret token admin root test testing default empty guest user username pass "
-    "changeit apikey api_key key value string".split())
+    "changeit apikey api_key key value string secrets credentials".split())
 _PLACEHOLDER_RE = re.compile(
-    r"(?i)your|example|sample|changeme|change_me|xxx|placeholder|dummy|redacted|masked|replace|insert"
+    r"(?i)your|example|sample|changeme|change_me|xxx|placeholder|dummy|fake|redacted|masked|replace|insert"
     r"|todo|test123|secret123|password123|<|\$\{|\{\{|\*\*\*|os\.environ|getenv|process\.env|none|null"
     r"|^(?:true|false|str|string|int|bool|required|optional)$")
+# The value isn't here: {token}, {env:API_TOKEN}, $API_TOKEN, ⟦PERSON_1⟧ (a data
+# room's stand-in for a name), sk-... and abcd…1234 (cut so that little is left).
+_NOT_HERE_RE = re.compile(
+    r"\{[A-Za-z_][\w.:]*\}|\$[A-Z][A-Z0-9_]{2,}|⟦[^⟦⟧]*⟧|[^.…]{0,8}(?:\.[^.…]{0,8})?(?:\.\.\.|…).{0,4}")
+# Words that say what they are: my-secret, azure_ad_token.
+_SAYS_WHAT_IT_IS_RE = re.compile(
+    r"(?=(?:[a-z]++[-_]++)*?(?:password|secret|token|key)s?(?![a-z]))[a-z]++(?:[-_]++[a-z]++)++")
+# Text between two strings, not in one: log("token:",e),console.log("…")
+_BETWEEN_STRINGS_RE = re.compile(r"[,+)].*?\w\.[a-z][A-Za-z]{2,}+[()]")
+# snake_case or two words: all_zeros, lm-studio. A colour: #f8f8f2.
+_NAME_OR_COLOUR_RE = re.compile(r"[a-z]{1,15}(?:_[a-z]{1,15})+|@?[a-z]{1,12}(?:-[a-z]{1,12})?|#[0-9A-Fa-f]{6}")
+
+
+def _snake(name: str) -> str:
+    """clientSecret, client-secret and CLIENT_SECRET as client_secret."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|-", "_", name).lower()
 
 
 def _placeholder(value: str) -> bool:
@@ -102,17 +122,29 @@ def _placeholder(value: str) -> bool:
 
 def _not_a_secret_value(value: str) -> bool:
     """A literal that names something rather than being a credential: a common
-    word, an env var's name, a path or a file name."""
+    word, an env var's name, a path or a file name, a value filled in later."""
     v = value.strip()
     return (
         _placeholder(v)
         or v.lower() in _COMMON_WORDS
         or bool(re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", v))                      # OPENAI_API_KEY
         or v.startswith(("/", "./", "../", "~/", "http://", "https://"))
+        or bool(re.match(r"[A-Za-z]:[\\/]", v))                              # C:\work
+        or bool(_NOT_HERE_RE.fullmatch(v))
+        or bool(_SAYS_WHAT_IT_IS_RE.fullmatch(_snake(v)))
+        or bool(_BETWEEN_STRINGS_RE.match(v))
         or bool(re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+,?", v))         # self.client_password
         or bool(re.fullmatch(r"[\w.-]+\.(?:txt|json|pem|key|ya?ml|env|cfg|conf|ini|toml|crt|p12|pfx|csv|log|md)",
                              v, re.I))
     )
+
+
+def _only_a_word(value: str) -> bool:
+    """A token or an API key is made by a machine. A plain word or two in its
+    place is something else: ``token: "comment"`` in an editor's theme,
+    ``api_key="ollama"`` where none is needed. A password can be a word, and
+    three words with hyphens can be a passphrase, so those don't count."""
+    return (len(value) <= 12 and value.isalpha() and value[1:].islower()) or bool(_NAME_OR_COLOUR_RE.fullmatch(value))
 
 
 def find_secrets(text: str) -> list[SecretHit]:
@@ -131,11 +163,13 @@ def find_secrets(text: str) -> list[SecretHit]:
     for pattern in (_ASSIGNED_QUOTED_RE, _ASSIGNED_ENV_RE):
         for m in pattern.finditer(text):
             value = m.group("val")
-            name = m.group("name").lower()
-            if _not_a_secret_value(value) or _NOT_SECRET_NAME_RE.search(name):
+            name = _snake(m.group("name"))
+            if _not_a_secret_value(value) or _NOT_SECRET_NAME_RE.search(name) or _snake(value) == name:
                 continue
             kind = ("password" if re.search(r"pass|pwd", name)
                     else "token" if "token" in name else "API key" if "key" in name else "secret")
+            if kind in ("token", "API key") and "secret" not in name and _only_a_word(value):
+                continue
             hits.append(SecretHit(kind, m.start("val"), m.end("val"), ""))
     hits.sort(key=lambda h: (h.start, -(h.end - h.start)))
     merged: list[SecretHit] = []
