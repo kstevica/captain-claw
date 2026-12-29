@@ -1,12 +1,14 @@
 """Shell tool for executing commands."""
 
 import asyncio
+import codecs
 import contextlib
 import os
 import re
 import shlex
 import tempfile
 import time
+from collections import deque
 from collections.abc import Iterator
 from typing import Any
 
@@ -359,6 +361,50 @@ _MAX_OUTPUT_CHARS = 10_000
 _OUTPUT_HEAD_SHARE = 0.25
 # How much of what a timed-out command had printed is handed back.
 _TIMEOUT_TAIL_CHARS = 1_500
+# What is held of each of a command's two outputs, at its start and again at
+# its end. More than anyone is handed; what is between is only counted.
+_HELD_CHARS = 65_536
+
+# How much is read at once. Not a line at a time: asyncio's readline() gives up
+# on a line longer than 64 KB (minified JSON, base64), and the call failed.
+_READ_BYTES = 65_536
+# Whoever watches gets whole lines. One this long, or still without its end
+# after this many seconds, comes in pieces.
+_LIVE_LINE_CHARS = 65_536
+_LIVE_LINE_SECONDS = 2.0
+
+
+class _Held:
+    """What a command printed on one output: its start and its end, and how
+    many characters between them were let go."""
+
+    def __init__(self) -> None:
+        self._start: list[str] = []
+        self._room = _HELD_CHARS
+        self._end: deque[str] = deque()
+        self._end_chars = 0
+        self.let_go = 0
+
+    def append(self, text: str) -> None:
+        if self._room and text:
+            self._start.append(text[: self._room])
+            text, self._room = text[self._room:], max(0, self._room - len(text))
+        if not text:
+            return
+        self._end.append(text)
+        self._end_chars += len(text)
+        while self._end_chars - len(self._end[0]) >= _HELD_CHARS:
+            gone = len(self._end.popleft())
+            self._end_chars -= gone
+            self.let_go += gone
+
+    def __iter__(self) -> Iterator[str]:
+        yield from self._start
+        yield from self._end
+
+    def __bool__(self) -> bool:
+        return bool(self._start)
+
 
 # How long an ended command may take to be gone. Its pipes can outlive it (a
 # program that left its session holds them): nothing waits for those.
@@ -414,20 +460,25 @@ def heartbeat_line(elapsed: float, quiet: float, had_output: bool) -> str:
     return f"{HEARTBEAT_MARK} · {spoken_seconds(elapsed)} · {tail}]"
 
 
-def clip_output(text: str, limit: int = _MAX_OUTPUT_CHARS) -> str:
-    """A command's output cut to ``limit`` characters, start and end kept on
-    whole lines, with a line between saying how much was left out."""
-    if len(text) <= limit:
+def clip_output(text: str, limit: int = _MAX_OUTPUT_CHARS, let_go: int = 0) -> str:
+    """A command's output cut to ``limit`` characters, start and end kept,
+    with a line between saying how much was left out. Cut between lines, except
+    where that would drop most of what is kept: of a very long line a part is
+    shown. ``let_go`` characters are missing from the middle already."""
+    total = len(text) + let_go
+    if total <= limit:
         return text
     head_n = int(limit * _OUTPUT_HEAD_SHARE)
-    head, tail = text[:head_n], text[-(limit - head_n):]
-    if "\n" in head:
-        head = head[: head.rfind("\n")]
-    if "\n" in tail:
-        tail = tail[tail.find("\n") + 1:]
-    left_out = len(text) - len(head) - len(tail)
+    head, tail = text[:head_n], text[max(head_n, len(text) - (limit - head_n)):]
+    cut = head.rfind("\n")
+    if cut >= len(head) // 2:
+        head = head[:cut]
+    cut = tail.find("\n")
+    if 0 <= cut < len(tail) // 2:
+        tail = tail[cut + 1:]
+    left_out = total - len(head) - len(tail)
     return (
-        f"{head}\n... [{left_out:,} of {len(text):,} characters left out here; "
+        f"{head}\n... [{left_out:,} of {total:,} characters left out here; "
         f"the start and the end are kept] ...\n{tail}"
     )
 
@@ -724,28 +775,51 @@ class ShellTool(Tool):
             run_watch.note_process(
                 process.pid, silence_limit=timeout, wall_limit=_HARD_WALL_TIME)
 
-            # Read stdout/stderr line-by-line, streaming each line to the UI.
+            # Read stdout/stderr as they come, streaming each line to the UI.
             # Track last activity time for activity-based timeout extension:
             # as long as the process is producing output, the timeout resets.
-            stdout_chunks: list[str] = []
-            stderr_chunks: list[str] = []
+            # Any output counts, the end of its line needn't be there yet.
+            stdout_chunks = _Held()
+            stderr_chunks = _Held()
             last_activity = [time.monotonic()]
 
             async def _read_stream(
-                stream: asyncio.StreamReader, collected: list[str], prefix: str = "",
+                stream: asyncio.StreamReader, collected: _Held, prefix: str = "",
             ) -> None:
-                while True:
-                    line = await stream.readline()
-                    if not line:
-                        break
-                    last_activity[0] = time.monotonic()
-                    text = line.decode("utf-8", errors="replace")
-                    collected.append(text)
+                def _show(piece: str) -> None:
                     if stream_cb:
                         try:
-                            stream_cb(prefix + text)
+                            stream_cb(prefix + piece)
                         except Exception:
                             pass
+
+                # A character can be split between two reads.
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                line, line_since = "", 0.0  # a line whose end hasn't come yet
+                while True:
+                    data = await stream.read(_READ_BYTES)
+                    now = time.monotonic()
+                    if data:
+                        last_activity[0] = now
+                    text = decoder.decode(data, final=not data)
+                    collected.append(text)
+                    if not line:
+                        line_since = now
+                    *whole, rest = (line + text).split("\n")
+                    for ended in whole:
+                        _show(ended + "\n")
+                    if whole:
+                        line_since = now
+                    line = rest
+                    if line and (
+                        not data
+                        or len(line) >= _LIVE_LINE_CHARS
+                        or now - line_since >= _LIVE_LINE_SECONDS
+                    ):
+                        _show(line)
+                        line = ""
+                    if not data:
+                        break
 
             async def _collect() -> None:
                 await asyncio.gather(
@@ -873,7 +947,8 @@ class ShellTool(Tool):
                 output += f"\n[stderr] {stderr_text}"
 
             # Too long: the start and the end are kept.
-            output = clip_output(output)
+            output = clip_output(
+                output, let_go=stdout_chunks.let_go + stderr_chunks.let_go)
             if left_running:
                 output = f"{output}\n{_LEFT_RUNNING_NOTE}".lstrip()
 
