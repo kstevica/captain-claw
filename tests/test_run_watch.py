@@ -76,10 +76,7 @@ def quick(monkeypatch):
 
 
 async def _run(agent, command, timeout=20, stream=lambda _c: None, **kw):
-    """A shell call the way the agent makes one: through the registry.
-
-    A command that gets stopped here ends in ``exec``: the shell becomes it, so
-    stopping leaves no process behind."""
+    """A shell call the way the agent makes one: through the registry."""
     registry = ToolRegistry()
     registry.register(ShellTool())
     args = {"command": command, "timeout": timeout}
@@ -228,7 +225,7 @@ def test_reports_thin_out():
 
 async def test_a_long_command_announces_itself_and_reports(quick):
     agent = _Agent()
-    task = asyncio.create_task(_run(agent, f"exec {BUSY}"))
+    task = asyncio.create_task(_run(agent, f"{BUSY}; echo done"))
     await _until(lambda: len(agent.said) >= 2)
     await _stop(task)
     assert agent.frames[0] == {"type": "tool_running", "tool": "shell", "seconds": 0}
@@ -251,11 +248,11 @@ async def test_a_short_command_says_nothing(monkeypatch):
 
 async def test_the_command_still_streams_and_its_output_is_known(quick):
     agent, seen = _Agent(), []
-    task = asyncio.create_task(_run(agent, "echo one; echo two; exec sleep 20", stream=seen.append))
+    task = asyncio.create_task(_run(agent, "echo one; echo two; sleep 20", stream=seen.append))
     await _until(lambda: len(seen) >= 2)
     call = run_watch.current(agent)
     assert seen == ["one\n", "two\n"] and list(call.lines) == ["one", "two"]
-    assert call.arguments == {"command": "echo one; echo two; exec sleep 20", "timeout": 20}   # nothing injected
+    assert call.arguments == {"command": "echo one; echo two; sleep 20", "timeout": 20}   # nothing injected
     await _stop(task)
 
 
@@ -269,7 +266,7 @@ async def test_an_unwatched_turn_is_left_alone(quick):
 
 async def test_a_stopped_command_ends_the_watch_too(quick):
     agent = _Agent()
-    result = await _run(agent, "exec sleep 20", timeout=1)
+    result = await _run(agent, "sleep 20; echo done", timeout=1)
     assert not result.success and "timed out after 1s" in result.error
     assert run_watch.current(agent) is None and agent.frames[-1]["tool"] == ""
 
@@ -310,7 +307,7 @@ async def test_telegram_gets_a_report_by_its_own_door():
 # ── questions ────────────────────────────────────────────────────────
 
 
-async def _asked(provider, question, *, command="echo step 3 of 9; exec sleep 20", **kw):
+async def _asked(provider, question, *, command="echo step 3 of 9; sleep 20", **kw):
     agent = _Agent(provider)
     task = asyncio.create_task(_run(agent, command, **kw))
     await _until(lambda: run_watch.current(agent) and run_watch.current(agent).lines)
@@ -388,7 +385,7 @@ async def test_a_step_that_just_began_is_not_asked_about(monkeypatch):
 
 async def test_what_the_privacy_gate_covers_is_not_shown_to_the_model(quick):
     provider = _Provider("ANSWER\nWorking.")
-    await _asked(provider, "how far?", command="echo Ana Horvat; exec sleep 20", gated=True)
+    await _asked(provider, "how far?", command="echo Ana Horvat; sleep 20", gated=True)
     facts = provider.calls[0]["messages"][-1].content.split("Measured just now")[1]
     assert "Ana Horvat" not in facts and "withheld" in facts
 
@@ -404,7 +401,7 @@ async def test_a_running_command_names_its_silence_as_what_stops_it():
     """Not the tool runner's own limit: that one lies past the longest a
     command may take, so it never ends a command that is still printing."""
     agent = _Agent()
-    task = asyncio.create_task(_run(agent, "echo one; sleep 1; echo two; exec sleep 20", timeout=15))
+    task = asyncio.create_task(_run(agent, "echo one; sleep 1; echo two; sleep 20", timeout=15))
     try:
         await _until(lambda: run_watch.current(agent) and run_watch.current(agent).printed == 1)
         call = run_watch.current(agent)
