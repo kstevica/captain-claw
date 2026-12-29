@@ -6,7 +6,7 @@ import fnmatch
 import re
 import shlex
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,10 @@ _LOGGED_ARG_CHARS = 300
 _ABORTED_MARK = "Execution aborted"
 _TIMED_OUT_MARK = "Execution timed out after"
 MORE_TIME_MAX_S = 900.0   # what a tool may ask for at once (more_time)
+# How long a tool that is being ended may take to clean up after itself. One
+# that takes longer is left to it: the person who pressed Stop isn't kept waiting.
+CANCEL_WAIT_S = 5.0
+_LEFT_BEHIND: set[asyncio.Task[Any]] = set()
 
 
 class _Deadline:
@@ -82,6 +86,24 @@ def _loggable_args(arguments: dict[str, Any]) -> dict[str, Any]:
             value = f"{text[:_LOGGED_ARG_CHARS]}… ({len(text)} chars)"
         out[key] = value
     return out
+
+
+async def unless_aborted(name: str, work: Coroutine[Any, Any, Any], abort_event: asyncio.Event | None) -> Any:
+    """The result of *work*, a wait that comes before tool *name* runs (the
+    person's approval). When *abort_event* is set meanwhile the wait is
+    cancelled and the call ends as an aborted one."""
+    if abort_event is None:
+        return await work
+    working = asyncio.ensure_future(work)
+    aborted = asyncio.ensure_future(abort_event.wait())
+    try:
+        await asyncio.wait({working, aborted}, return_when=asyncio.FIRST_COMPLETED)
+        if working.done() or not abort_event.is_set():
+            return await working
+        raise ToolExecutionError(name, f"Stopped before it ran. {_ABORTED_MARK}")
+    finally:
+        await ToolRegistry._cancel_task(aborted)
+        await ToolRegistry._cancel_task(working)
 
 
 def _normalize_tool_name(value: str) -> str:
@@ -1014,16 +1036,17 @@ class ToolRegistry:
 
     @staticmethod
     async def _cancel_task(task: asyncio.Task[Any] | None) -> None:
-        """Cancel task and await it to avoid pending task warnings."""
+        """Cancel task and await it to avoid pending task warnings — for
+        CANCEL_WAIT_S at most."""
         if task is None or task.done():
             return
         task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+        _, late = await asyncio.wait({task}, timeout=CANCEL_WAIT_S)
+        if late:
+            log.warning("A cancelled tool is still ending, not waited for", task=task.get_name())
+            _LEFT_BEHIND.add(task)
+            task.add_done_callback(_LEFT_BEHIND.discard)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())  # looked at: no warning
 
     @staticmethod
     async def _bridge_abort_event(source: asyncio.Event, target: asyncio.Event) -> None:
@@ -1345,6 +1368,10 @@ class ToolRegistry:
         # Validate arguments
         tool.validate_arguments(arguments)
 
+        # Stopped before it began: nothing of it may happen.
+        if abort_event is not None and abort_event.is_set():
+            raise ToolExecutionError(name, f"Stopped before it ran. {_ABORTED_MARK}")
+
         # Execute with timeout / abort propagation
         execute_task: asyncio.Task[ToolResult] | None = None
         abort_wait_task: asyncio.Task[bool] | None = None
@@ -1423,7 +1450,8 @@ class ToolRegistry:
 
             if abort_wait_task in done:
                 await self._cancel_task(execute_task)
-                raise ToolExecutionError(name, _ABORTED_MARK)
+                raise ToolExecutionError(
+                    name, f"Stopped while it ran; what it had done by then stays done. {_ABORTED_MARK}")
 
             tool_abort_event.set()
             await self._cancel_task(execute_task)

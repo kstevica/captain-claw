@@ -2355,7 +2355,11 @@ class AgentOrchestrationMixin:
         enforce_python_worker_mode = explicit_script_request and not is_worker
         session_id = self._current_session_slug()
         session_tool_policy = self._session_tool_policy_payload()
-        turn_abort_event = asyncio.Event()
+        # Stop (the chat's button, /stop, a team's or a run's own stop) reaches
+        # the tool that is running: it is ended, the rest of the reply's calls
+        # don't start, and the loop below ends the turn. Cleared at the start
+        # of this turn, so only a stop meant for it counts.
+        turn_abort_event = getattr(self, "cancel_event", None) or asyncio.Event()
         available_tools = {
             name.strip().lower()
             for name in self.tools.list_tools(
@@ -2418,6 +2422,21 @@ class AgentOrchestrationMixin:
 
                 text = strip_call_markup(text)  # nor is any other model's
             return text
+
+        async def end_stopped_turn() -> str:
+            """End the turn the person stopped."""
+            self._set_runtime_status("waiting")
+            self._emit_thinking("Cancelled", phase="done")
+            turn_abort_event.clear()
+            self._last_complete_cancelled = True
+            # Keep what the turn did so far (its tool calls and results):
+            # only a finished answer saves the session otherwise, so a
+            # cancelled turn would vanish from the conversation.
+            try:
+                await self.session_manager.save_session(self.session)
+            except Exception:  # noqa: BLE001 — cancelling must not fail on a save
+                log.warning("Saving a cancelled turn failed", exc_info=True)
+            return finish("Request cancelled by user.", success=False)
 
         def _backstopped(text: Any) -> Any:
             """A reply shipped without the gate's retry (a salvage, a fallback
@@ -3152,20 +3171,8 @@ class AgentOrchestrationMixin:
                                progress=any(progress_window[-4:]))
             _continuing_answer, _continue_answer_next = _continue_answer_next, False
             # ── External cancellation check ───────────────────────
-            cancel_ev: asyncio.Event | None = getattr(self, "cancel_event", None)
-            if cancel_ev is not None and cancel_ev.is_set():
-                self._set_runtime_status("waiting")
-                self._emit_thinking("Cancelled", phase="done")
-                cancel_ev.clear()
-                self._last_complete_cancelled = True
-                # Keep what the turn did so far (its tool calls and results):
-                # only a finished answer saves the session otherwise, so a
-                # cancelled turn would vanish from the conversation.
-                try:
-                    await self.session_manager.save_session(self.session)
-                except Exception:  # noqa: BLE001 — cancelling must not fail on a save
-                    log.warning("Saving a cancelled turn failed", exc_info=True)
-                return finish("Request cancelled by user.", success=False)
+            if turn_abort_event.is_set():
+                return await end_stopped_turn()
 
             # ── Course check (task anchor + Jev) ─────────────────
             await self._course_tick(iteration, _tools_executed_count, turn_start_idx)
@@ -3948,6 +3955,8 @@ class AgentOrchestrationMixin:
                     _intermediate_texts.append(_held_claim)
                     if self._emit_narration(_held_claim, iteration):
                         _narration_streamed = True
+                if turn_abort_event.is_set():
+                    return await end_stopped_turn()
 
                 # ── Write-loop detection ───────────────────────────
                 # If the agent keeps rewriting the same whole file(s), it's
@@ -4324,6 +4333,8 @@ class AgentOrchestrationMixin:
                     _intermediate_texts.append(_held_claim)
                     if self._emit_narration(_held_claim, iteration):
                         _narration_streamed = True
+                if turn_abort_event.is_set():
+                    return await end_stopped_turn()
 
                 # Free iteration for successful glob (embedded path).
                 if _emb_tool_results and any(
@@ -4548,6 +4559,8 @@ class AgentOrchestrationMixin:
                     tool_arguments={"command": command},
                 )
                 self._emit_tool_output("shell", {"command": command}, tool_result)
+                if turn_abort_event.is_set():
+                    return await end_stopped_turn()
                 if planning_pipeline is not None:
                     activated = self._advance_pipeline(planning_pipeline, event="inline_command_completed")
                     if activated:
@@ -5064,6 +5077,8 @@ class AgentOrchestrationMixin:
         # turn has, as the budget stop does.
         self._set_runtime_status("waiting")
         self._turn_steps = None              # the closing summary can't take more steps
+        if turn_abort_event.is_set():  # stopped during its last step
+            return await end_stopped_turn()
         _partial_hard = await _salvage_partial_result("Iteration budget exhausted", fresh_summary=True)
         if _partial_hard:
             return finish(budget_partial(_partial_hard, hard_turn_iterations), success=False)

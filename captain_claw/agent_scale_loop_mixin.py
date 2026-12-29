@@ -1765,6 +1765,8 @@ class AgentScaleLoopMixin:
                         source_context=_item_src_ctx,
                     )
                 except Exception as e:
+                    if _check_cancel():  # stopped, not failed: the loop's head ends it
+                        continue
                     log.warning(
                         "Scale micro-loop research extract failed",
                         item=item_label,
@@ -1853,11 +1855,14 @@ class AgentScaleLoopMixin:
                             name=tool_name,
                             arguments=tool_args,
                             interaction_label=f"scale_extract_{item_num}",
+                            abort_event=getattr(self, "cancel_event", None),
                             turn_usage=turn_usage,
                             session_policy=session_policy,
                             task_policy=task_policy,
                         )
                     except Exception as e:
+                        if _check_cancel():  # stopped, not failed: the loop's head ends it
+                            continue
                         log.warning(
                             "Scale micro-loop extract failed",
                             item=item_label,

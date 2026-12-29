@@ -1,6 +1,7 @@
 """Shell tool for executing commands."""
 
 import asyncio
+import contextlib
 import os
 import re
 import shlex
@@ -18,6 +19,7 @@ from captain_claw.google_ids import (
     is_google_drive_url,
 )
 from captain_claw.logging import get_logger
+from captain_claw.proc_tree import kill_tree, own_session
 from captain_claw.run_watch import HEARTBEAT_MARK, spoken_seconds
 from captain_claw.tools.registry import (
     Tool,
@@ -358,6 +360,50 @@ _OUTPUT_HEAD_SHARE = 0.25
 # How much of what a timed-out command had printed is handed back.
 _TIMEOUT_TAIL_CHARS = 1_500
 
+# How long an ended command may take to be gone. Its pipes can outlive it (a
+# program that left its session holds them): nothing waits for those.
+_END_WAIT = 3.0
+
+# Said under the result of a command that ended while something it had put in
+# the background still held its output.
+_LEFT_RUNNING_NOTE = (
+    "[The command has ended. Something it started in the background is still "
+    "running and was left running; what it prints from now on is not shown. "
+    "Next time send its output to a file (`server > server.log 2>&1 &`): the "
+    "answer then comes at once.]"
+)
+# Readers that keep such a program's pipes empty: with nobody reading, its
+# next print would block or end it.
+_DRAINS: set[asyncio.Task[None]] = set()
+
+
+async def _drain(*streams: asyncio.StreamReader | None) -> None:
+    async def _empty(stream: asyncio.StreamReader) -> None:
+        with contextlib.suppress(Exception):
+            while await stream.read(65_536):
+                pass
+
+    await asyncio.gather(*(_empty(s) for s in streams if s is not None))
+
+
+async def _end(process: asyncio.subprocess.Process, reading: asyncio.Task[None]) -> None:
+    """End a running command with everything it started; back within
+    ``_END_WAIT`` seconds whatever still holds its pipes."""
+    if not reading.cancelling():  # else: ended already, cancelled in the wait below
+        kill_tree(process.pid)
+        reading.cancel()
+    # Until the processes are collected and the pipes closed (one wait for
+    # both: asyncio's process.wait() returns only once the pipes are closed).
+    gone = asyncio.ensure_future(process.wait())
+    try:
+        _, late = await asyncio.wait({gone, reading}, timeout=_END_WAIT)
+    finally:
+        gone.cancel()
+    if gone in late:
+        log.warning("Command ended, but its output is still held open", pid=process.pid)
+        with contextlib.suppress(Exception):
+            process._transport.close()  # type: ignore[attr-defined] — closes our ends
+
 
 def heartbeat_line(elapsed: float, quiet: float, had_output: bool) -> str:
     """What a silent command reports: how long it has run and how long it has
@@ -401,7 +447,14 @@ class ShellTool(Tool):
         "that holds back every line until the end. A long output comes back "
         "with its start and its end kept."
     )
-    timeout_seconds = 120.0
+    # The most a command may take, not how long it may be silent (that is
+    # ``timeout``, counted in execute()). The minute on top leaves the ending
+    # to execute(), which hands back what the command had printed.
+    timeout_seconds = float(_HARD_WALL_TIME + 60)
+    # ``timeout`` is that silence, not this call's own limit: a command that
+    # printed every second with ``timeout: 3`` was ended by the tool runner
+    # after 3 s.
+    timeout_is_argument = True
     parameters = {
         "type": "object",
         "properties": {
@@ -423,14 +476,6 @@ class ShellTool(Tool):
 
     def __init__(self):
         self.config = get_config()
-        # The shell tool manages its own timeouts internally with an
-        # activity-based system + hard wall-time cap (_HARD_WALL_TIME).
-        # Set the registry-level timeout to the hard cap so the outer
-        # wrapper in tools/registry.py never kills a command before the
-        # shell's own timeout handling can act.  Quick commands, normal
-        # commands, and scripts all have appropriate internal timeouts
-        # that will terminate them long before the hard cap.
-        self.timeout_seconds = float(_HARD_WALL_TIME)
 
     @staticmethod
     def _is_script_command(command: str) -> bool:
@@ -618,14 +663,14 @@ class ShellTool(Tool):
                 timeout = _QUICK_TIMEOUT
             else:
                 timeout = self.config.tools.shell.timeout
+            # Script interpreters (python3, node, etc.) need a reasonable
+            # initial window — the first API call from within a script may
+            # block for many seconds before any output appears.  Enforce a
+            # minimum inactivity timeout so the script isn't killed
+            # prematurely.  A timeout the call names is taken as it is.
+            if self._is_script_command(command):
+                timeout = max(timeout, _SCRIPT_MIN_TIMEOUT)
         timeout = max(1, int(timeout))
-
-        # Script interpreters (python3, node, etc.) need a reasonable
-        # initial window — the first API call from within a script may
-        # block for many seconds before any output appears.  Enforce a
-        # minimum inactivity timeout so the script isn't killed prematurely.
-        if self._is_script_command(command):
-            timeout = max(timeout, _SCRIPT_MIN_TIMEOUT)
 
         abort_event = kwargs.get("_abort_event")
         if isinstance(abort_event, asyncio.Event) and abort_event.is_set():
@@ -668,6 +713,7 @@ class ShellTool(Tool):
 
             process = await asyncio.create_subprocess_shell(
                 command,
+                **own_session(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
@@ -723,6 +769,7 @@ class ShellTool(Tool):
                 last_heartbeat = started_at
                 timed_out = False
                 aborted = False
+                left_running = False
 
                 while True:
                     wait_tasks: set[asyncio.Task[Any]] = {collect_task}
@@ -749,16 +796,20 @@ class ShellTool(Tool):
                         aborted = True
                         break
 
-                    # Extend inactivity deadline if output was received recently
+                    # Extend inactivity deadline if output was received recently.
+                    # Not once the command itself has ended and only something it
+                    # put in the background (`server &`) holds the pipes: a
+                    # server's log lines would keep the call open for good.
                     now = time.monotonic()
                     time_since_activity = now - last_activity[0]
-                    if time_since_activity < timeout:
+                    ended = process.returncode is not None
+                    if not ended and time_since_activity < timeout:
                         inactivity_deadline = max(
                             inactivity_deadline, last_activity[0] + timeout,
                         )
 
                     if now >= wall_deadline or now >= inactivity_deadline:
-                        timed_out = True
+                        timed_out, left_running = not ended, ended
                         break
 
                     # Silent for a while: say it is still running.
@@ -777,23 +828,11 @@ class ShellTool(Tool):
                             pass
 
                 if aborted:
-                    process.kill()
-                    await process.wait()
-                    collect_task.cancel()
-                    try:
-                        await collect_task
-                    except asyncio.CancelledError:
-                        pass
+                    await _end(process, collect_task)
                     return ToolResult(success=False, error="Command aborted")
 
                 if timed_out:
-                    process.kill()
-                    await process.wait()
-                    collect_task.cancel()
-                    try:
-                        await collect_task
-                    except asyncio.CancelledError:
-                        pass
+                    await _end(process, collect_task)
                     # What it had printed says how far it got.
                     printed = ("".join(stdout_chunks) + "".join(stderr_chunks)).strip()
                     reason = (
@@ -807,10 +846,15 @@ class ShellTool(Tool):
                             + printed[-_TIMEOUT_TAIL_CHARS:]
                         )
                     return ToolResult(success=False, error=reason)
-            except asyncio.CancelledError:
-                process.kill()
-                await process.wait()
-                collect_task.cancel()
+                if left_running:
+                    # What it started goes on; only the wait for it ends.
+                    collect_task.cancel()
+                    await asyncio.wait({collect_task})
+                    drain = asyncio.create_task(_drain(process.stdout, process.stderr))
+                    _DRAINS.add(drain)
+                    drain.add_done_callback(_DRAINS.discard)
+            except BaseException:  # cancelled, or its output couldn't be read
+                await _end(process, collect_task)
                 raise
             finally:
                 if abort_wait_task is not None and not abort_wait_task.done():
@@ -830,6 +874,8 @@ class ShellTool(Tool):
 
             # Too long: the start and the end are kept.
             output = clip_output(output)
+            if left_running:
+                output = f"{output}\n{_LEFT_RUNNING_NOTE}".lstrip()
 
             return ToolResult(
                 success=process.returncode == 0,

@@ -871,7 +871,11 @@ class AgentGuardMixin:
         abort_event: asyncio.Event | None = None,
         session_id_override: str | None = None,
     ):
-        """Execute a tool after script/tool guard policy check."""
+        """Execute a tool after script/tool guard policy check.
+
+        *abort_event* (a turn passes the agent's ``cancel_event``: Stop) ends
+        the call while it runs or waits for an approval, and keeps one from
+        starting; it raises ToolExecutionError then, as a timeout does."""
         # Tool search (full mode past the definitions budget): `search_tools`
         # only reads tool definitions, so it is answered here, not by the
         # registry — unless a registered tool owns the name.
@@ -988,8 +992,10 @@ class AgentGuardMixin:
         # about waits for the person's answer; the card shows what will
         # really go out (after the privacy gate put the values back).
         from captain_claw import approvals_client, tool_audit
+        from captain_claw.tools.registry import unless_aborted
 
-        verdict = await approvals_client.check(self, name, arguments, on_wait=self._gate_status)
+        verdict = await unless_aborted(
+            name, approvals_client.check(self, name, arguments, on_wait=self._gate_status), abort_event)
         if not verdict.allowed:
             self._audit_refused_tool(name, arguments, verdict.note or "Approval: not allowed",
                                      session_id_override)
