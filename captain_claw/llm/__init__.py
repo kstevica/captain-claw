@@ -3010,6 +3010,11 @@ _CLAUDE_CLI_MODEL_ALIASES = {
 # How long an ended ``claude`` CLI may take to be gone.
 _CLI_END_WAIT_S = 1.0
 
+# Of what a failed ``claude`` CLI wrote to stderr: how much of its end is read,
+# in bytes, and how much of that is told, in characters.
+_CLI_STDERR_READ = 4_096
+_CLI_STDERR_TOLD = 2_000
+
 
 class ClaudeCLIProvider(LLMProvider):
     """Anthropic **subscription** (Pro/Max) via the ``claude`` CLI.
@@ -3267,6 +3272,16 @@ class ClaudeCLIProvider(LLMProvider):
             elif not gone.cancelled():
                 gone.exception()  # a pipe broke as it ended: nothing to tell
 
+    @staticmethod
+    def _exit_error(code: int, stderr: bytes) -> LLMAPIError:
+        """The error for a CLI that failed without an answer: its exit code and
+        the end of what it wrote to stderr, where the reason is."""
+        from captain_claw.safety_guard import mask_secrets
+
+        text, _ = mask_secrets(stderr[-_CLI_STDERR_READ:].decode("utf-8", "replace"))
+        reason = text.strip()[-_CLI_STDERR_TOLD:] or "it gave no reason"
+        return LLMAPIError(f"claude CLI exited {code}: {reason}")
+
     async def _spawn_and_read(self, argv: list[str], prompt: str) -> str:
         _cli_timeout = max(self.timeout, self.request_timeout or 0)
         try:
@@ -3294,8 +3309,7 @@ class ClaudeCLIProvider(LLMProvider):
                 await self._end_cli(proc)
         text = (out or b"").decode("utf-8", "replace")
         if proc.returncode not in (0, None) and not text.strip():
-            detail = (err or b"").decode("utf-8", "replace")[:500]
-            raise LLMAPIError(f"claude CLI exited {proc.returncode}: {detail}")
+            raise self._exit_error(proc.returncode, err or b"")
         return text
 
     # ── public API ───────────────────────────────────────────────────────
@@ -3391,38 +3405,33 @@ class ClaudeCLIProvider(LLMProvider):
             await self.rate_limiter.acquire(estimated)
 
         argv = self._build_argv(system_prompt, sp_file, streaming=True)
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                # Not a pipe: nobody reads it here, and a CLI that writes much
-                # to a full pipe blocks, its reply with it.
-                stderr=asyncio.subprocess.DEVNULL,
-                cwd=self.cwd,
-                env=self._child_env(),
-            )
-        except FileNotFoundError:
-            raise LLMAPIError(
-                f"claude CLI not found at '{self.cli_path}'. Install it "
-                "(`npm i -g @anthropic-ai/claude-code`) or set CLAUDE_CLI_PATH."
-            )
-        assert proc.stdin is not None and proc.stdout is not None
-        try:
-            proc.stdin.write(prompt.encode("utf-8"))
-            await proc.stdin.drain()
-            proc.stdin.close()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        except BaseException:  # stopped while the prompt was going in
-            if sp_file:
-                with contextlib.suppress(OSError):
-                    os.unlink(sp_file)
-            await self._end_cli(proc)
-            raise
-
+        proc: asyncio.subprocess.Process | None = None
+        # The CLI's stderr, for the reason if it fails. Not a pipe: nobody reads
+        # it while the reply comes, and a CLI that writes much to a full pipe
+        # blocks, its reply with it. The file is gone once it is closed.
+        errors = tempfile.TemporaryFile()
         streamed = False
         try:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=errors,
+                    cwd=self.cwd,
+                    env=self._child_env(),
+                )
+            except FileNotFoundError:
+                raise LLMAPIError(
+                    f"claude CLI not found at '{self.cli_path}'. Install it "
+                    "(`npm i -g @anthropic-ai/claude-code`) or set CLAUDE_CLI_PATH."
+                )
+            assert proc.stdin is not None and proc.stdout is not None
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(prompt.encode("utf-8"))
+                await proc.stdin.drain()
+                proc.stdin.close()
+
             # One JSON event per line; those with the whole reply can be long.
             while raw_line := await read_line(proc.stdout):
                 line = raw_line.decode("utf-8", "replace").strip()
@@ -3455,13 +3464,20 @@ class ClaudeCLIProvider(LLMProvider):
                     if ev.get("is_error"):
                         raise LLMAPIError(self._auth_hint(str(ev.get("result", ""))))
                     break
+            else:  # its output ended without a result
+                if not streamed:
+                    # The exit code comes a moment after the output's end.
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(proc.wait(), _CLI_END_WAIT_S)
+                    if proc.returncode:
+                        errors.seek(max(0, errors.seek(0, os.SEEK_END) - _CLI_STDERR_READ))
+                        raise self._exit_error(proc.returncode, errors.read(_CLI_STDERR_READ))
         finally:
+            errors.close()
             if sp_file:
-                try:
+                with contextlib.suppress(OSError):
                     os.unlink(sp_file)
-                except OSError:
-                    pass
-            if proc.returncode is None:
+            if proc is not None and proc.returncode is None:  # done, or the reply was stopped
                 await self._end_cli(proc)
 
     def count_tokens(self, text: str) -> int:
