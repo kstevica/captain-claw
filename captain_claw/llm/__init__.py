@@ -3396,7 +3396,9 @@ class ClaudeCLIProvider(LLMProvider):
                 *argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                # Not a pipe: nobody reads it here, and a CLI that writes much
+                # to a full pipe blocks, its reply with it.
+                stderr=asyncio.subprocess.DEVNULL,
                 cwd=self.cwd,
                 env=self._child_env(),
             )
