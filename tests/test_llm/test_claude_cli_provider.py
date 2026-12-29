@@ -1,8 +1,8 @@
 """Tests for :class:`ClaudeCLIProvider` — the Anthropic *subscription*
 (Pro/Max) provider that shells out to the ``claude`` CLI.
 
-All CLI interaction is mocked; these tests never spawn ``claude`` and never
-touch the network or the user's subscription.
+All CLI interaction is mocked or goes to a stand-in script; these tests never
+spawn ``claude`` and never touch the network or the user's subscription.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
 
 import pytest
 
@@ -266,21 +267,113 @@ async def test_streaming_synthetic_auth_error_raises(monkeypatch):
 
 
 # ── streaming from a real process ────────────────────────────────────────
-@pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a Unix script")
+unix_only = pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a Unix script")
+
+_RESULT = json.dumps({"type": "result", "is_error": False, "result": "Hello!"})
+_DELTA = json.dumps({"type": "stream_event", "event": {
+    "type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello!"}}})
+_UNKNOWN_OPTION = "sys.exit(\"error: unknown option '--some-option'\")\n"   # to stderr, exit code 1
+
+
+def _stand_in(folder, code) -> ClaudeCLIProvider:
+    """A provider whose ``claude`` is a script that runs *code*."""
+    script = folder / "cli.py"
+    script.write_text("import sys\n" + code)
+    cli = folder / "claude"
+    cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n')
+    cli.chmod(0o755)
+    return ClaudeCLIProvider(model="sonnet", cli_path=str(cli))
+
+
+async def _streamed_error(prov, prompt="hi", system="") -> str:
+    messages = [Message(role="system", content=system), Message(role="user", content=prompt)]
+
+    async def _read():
+        return [piece async for piece in prov.complete_streaming(messages)]
+
+    with pytest.raises(LLMAPIError) as exc:
+        await asyncio.wait_for(_read(), 10)
+    return str(exc.value)
+
+
+@unix_only
 async def test_much_on_stderr_does_not_block_the_reply(tmp_path):
     """Nobody reads the CLI's stderr while a reply is streamed. As a pipe it
     filled up, the CLI blocked on its next warning, and no reply came."""
-    result = json.dumps({"type": "result", "is_error": False, "result": "Hello!"})
-    delta = json.dumps({"type": "stream_event", "event": {
-        "type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello!"}}})
-    script = tmp_path / "cli.py"
-    script.write_text(
-        "import sys\n"
+    prov = _stand_in(tmp_path, (
         "sys.stdin.read()\n"
         "sys.stderr.write('warning: something\\n' * 50_000)\n"
-        f"print({delta!r})\nprint({result!r})\n")
-    cli = tmp_path / "claude"
-    cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n')
-    cli.chmod(0o755)
-    prov = ClaudeCLIProvider(model="sonnet", cli_path=str(cli))
+        f"print({_DELTA!r})\nprint({_RESULT!r})\n"))
     assert await asyncio.wait_for(_collect(prov), 10) == "Hello!"
+
+
+@unix_only
+@pytest.mark.parametrize("prompt", ["hi", "x" * 2_000_000], ids=["short prompt", "long prompt"])
+async def test_a_cli_that_fails_at_once_says_why(tmp_path, prompt):
+    """The streamed reply was empty, with no error. The CLI fails before it
+    reads its prompt, so a long one is still going in."""
+    error = await _streamed_error(_stand_in(tmp_path, _UNKNOWN_OPTION), prompt)
+    assert error == "claude CLI exited 1: error: unknown option '--some-option'"
+
+
+@unix_only
+async def test_the_whole_reply_and_the_streamed_one_fail_alike(tmp_path):
+    prov = _stand_in(tmp_path, _UNKNOWN_OPTION)
+    with pytest.raises(LLMAPIError) as exc:
+        await prov.complete([Message(role="user", content="hi")])
+    assert str(exc.value) == await _streamed_error(prov)
+
+
+@unix_only
+async def test_a_cli_that_fails_before_its_first_word_says_why(tmp_path):
+    started = json.dumps({"type": "system", "subtype": "init"})
+    prov = _stand_in(tmp_path, f"sys.stdin.read()\nprint({started!r})\n" + _UNKNOWN_OPTION)
+    assert "unknown option" in await _streamed_error(prov)
+
+
+@unix_only
+async def test_a_cli_that_fails_without_a_word_is_an_error_too(tmp_path):
+    error = await _streamed_error(_stand_in(tmp_path, "sys.exit(3)\n"))
+    assert error == "claude CLI exited 3: it gave no reason"
+
+
+@unix_only
+async def test_of_much_on_stderr_the_end_is_told(tmp_path):
+    prov = _stand_in(tmp_path, (
+        "sys.stdin.read()\nsys.stderr.write('warning: something\\n' * 200_000)\n" + _UNKNOWN_OPTION))
+    error = await _streamed_error(prov)
+    assert error.startswith("claude CLI exited 1: ")
+    assert error.endswith("unknown option '--some-option'")
+    assert len(error) < 2_100
+
+
+@unix_only
+async def test_a_secret_on_stderr_is_masked(tmp_path):
+    token = "sk-ant-" + "oat01-" + "Ab3" * 10
+    prov = _stand_in(tmp_path, f"sys.exit('bad token {token} given')\n")
+    with pytest.raises(LLMAPIError) as exc:
+        await prov.complete([Message(role="user", content="hi")])
+    for error in (await _streamed_error(prov), str(exc.value)):
+        assert "bad token sk-ant-…" in error and error.endswith(" given")
+        assert "Ab3" not in error
+
+
+@unix_only
+async def test_a_reply_that_came_is_kept_whatever_the_exit_code(tmp_path):
+    prov = _stand_in(tmp_path, (
+        f"sys.stdin.read()\nprint({_DELTA!r})\nprint({_RESULT!r}, flush=True)\nsys.exit('late')\n"))
+    assert await asyncio.wait_for(_collect(prov), 10) == "Hello!"
+
+
+@unix_only
+async def test_a_failed_reply_leaves_nothing_behind(tmp_path, monkeypatch):
+    left = tmp_path / "tmp"
+    left.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(left))
+    prov = _stand_in(tmp_path, _UNKNOWN_OPTION)
+    tasks = asyncio.all_tasks()
+    await _streamed_error(prov, system="s" * 200_001)       # long enough to go to a file
+    prov.cli_path = str(tmp_path / "not-there")
+    assert "not found" in await _streamed_error(prov, system="s" * 200_001)
+    assert not list(left.iterdir())
+    assert asyncio.all_tasks() == tasks
