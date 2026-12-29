@@ -253,3 +253,34 @@ def test_a_linux_box_without_a_display_is_headless(monkeypatch):
     assert hotkey_daemon._headless()[0]
     monkeypatch.setenv("DISPLAY", ":0")
     assert not hotkey_daemon._headless()[0]
+
+
+# ── outbound request log noise is quieted ─────────────────────────────
+
+
+def test_httpx_request_logging_is_quieted(monkeypatch):
+    """httpx logs every request at INFO; the deck's polling (relay /health,
+    Telegram, Gmail) made that most of the log. _configure_fd_logging lifts
+    httpx/httpcore to WARNING unless FD_ACCESS_LOG=all."""
+    import logging as _logging
+
+    from captain_claw.flight_deck import server
+
+    root = _logging.getLogger()
+    saved_handlers = list(root.handlers)
+    saved_levels = {n: _logging.getLogger(n).level for n in ("httpx", "httpcore")}
+    try:
+        monkeypatch.delenv("FD_ACCESS_LOG", raising=False)
+        server._configure_fd_logging()
+        assert _logging.getLogger("httpx").level == _logging.WARNING
+        assert _logging.getLogger("httpcore").level == _logging.WARNING
+
+        for n in ("httpx", "httpcore"):
+            _logging.getLogger(n).setLevel(_logging.NOTSET)
+        monkeypatch.setenv("FD_ACCESS_LOG", "all")
+        server._configure_fd_logging()
+        assert _logging.getLogger("httpx").level == _logging.NOTSET
+    finally:
+        root.handlers[:] = saved_handlers
+        for n, lvl in saved_levels.items():
+            _logging.getLogger(n).setLevel(lvl)
