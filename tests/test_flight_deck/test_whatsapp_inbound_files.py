@@ -51,6 +51,10 @@ def bridge(monkeypatch, tmp_path):
     # at 60 s, those tests sat a minute each and the file never finished).
     monkeypatch.setattr(wb, "_VERDICT_WAIT", 0.2)
     monkeypatch.setattr(wb, "_ECHO_VERDICT_WAIT", 0.2)
+    # Nor does it know the question a refused message is first put to it as
+    # (an older agent): the message waits, as these tests expect. Questions
+    # have a file of their own (test_whatsapp_ask_aside.py).
+    monkeypatch.setattr(wb, "_ASK_HEARD_WAIT", 0.05)
     monkeypatch.setenv("WHATSAPP_REACTIONS", "off")
     monkeypatch.setenv("WHATSAPP_MEDIA_BURST_SECONDS", "0.2")
     monkeypatch.delenv("WHATSAPP_DEFAULT_CHANNEL", raising=False)
@@ -163,7 +167,7 @@ def _text(wamid, body, ts=1000, **extra):
 
 
 def _turns(st):
-    return st.ch.agent_ws.sent
+    return [frame for frame in st.ch.agent_ws.sent if frame.get("type") != "ask"]
 
 
 # ── the reported bug: an xlsx / docx never reached the agent ───────────────

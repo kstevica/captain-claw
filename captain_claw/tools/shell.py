@@ -9,6 +9,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
+from captain_claw import run_watch
 from captain_claw.config import get_config
 from captain_claw.google_ids import (
     first_drive_url,
@@ -17,6 +18,7 @@ from captain_claw.google_ids import (
     is_google_drive_url,
 )
 from captain_claw.logging import get_logger
+from captain_claw.run_watch import HEARTBEAT_MARK, spoken_seconds
 from captain_claw.tools.registry import (
     Tool,
     ToolResult,
@@ -347,8 +349,6 @@ _HEARTBEAT_AFTER = 30.0
 _HEARTBEAT_EVERY = 30.0
 # How often a running command is looked at (timeouts, heartbeat).
 _POLL_SECONDS = 5.0
-# The chat tells a heartbeat from a line of output by this opening.
-HEARTBEAT_MARK = "[still running"
 
 # The most of a command's output the model gets back. A long result keeps its
 # start and its end: the end holds the totals and the error, and a model that
@@ -359,24 +359,13 @@ _OUTPUT_HEAD_SHARE = 0.25
 _TIMEOUT_TAIL_CHARS = 1_500
 
 
-def _spoken_seconds(seconds: float) -> str:
-    """A duration as a person says it: "45 s", "6 min", "1 h 5 min"."""
-    total = max(0, int(seconds))
-    if total < 60:
-        return f"{total} s"
-    minutes = total // 60
-    if minutes < 60:
-        return f"{minutes} min"
-    return f"{minutes // 60} h {minutes % 60} min"
-
-
 def heartbeat_line(elapsed: float, quiet: float, had_output: bool) -> str:
     """What a silent command reports: how long it has run and how long it has
     been quiet. One line, opening with :data:`HEARTBEAT_MARK`."""
     tail = (
-        f"no new output for {_spoken_seconds(quiet)}" if had_output else "no output yet"
+        f"no new output for {spoken_seconds(quiet)}" if had_output else "no output yet"
     )
-    return f"{HEARTBEAT_MARK} · {_spoken_seconds(elapsed)} · {tail}]"
+    return f"{HEARTBEAT_MARK} · {spoken_seconds(elapsed)} · {tail}]"
 
 
 def clip_output(text: str, limit: int = _MAX_OUTPUT_CHARS) -> str:
@@ -684,6 +673,10 @@ class ShellTool(Tool):
                 env=env,
                 cwd=shell_cwd,
             )
+            # Whoever waits on this can see what it does to the machine, and
+            # when it would be stopped (run_watch).
+            run_watch.note_process(
+                process.pid, silence_limit=timeout, wall_limit=_HARD_WALL_TIME)
 
             # Read stdout/stderr line-by-line, streaming each line to the UI.
             # Track last activity time for activity-based timeout extension:

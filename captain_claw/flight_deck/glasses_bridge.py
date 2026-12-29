@@ -189,7 +189,8 @@ def _now_iso() -> str:
 # old file (and ``control`` would re-step it), causing the deck to reload back
 # and forth between recently-opened decks before settling. These are live, fire-
 # once signals — only durable chat-like messages belong in the replay buffer.
-_NO_BACKFILL_TYPES = {"deck_open", "control", "deck_state", "narration", "media", "activity", "agent_delta"}
+_NO_BACKFILL_TYPES = {
+    "deck_open", "control", "deck_state", "narration", "media", "activity", "agent_delta", "side_answer"}
 # LLM calls whose streamed text is the answer to the user (Agent._stream_label).
 _ANSWER_LABELS = {"conversation", "user_turn"}
 
@@ -399,6 +400,14 @@ async def _forward_agent_msg(ch: "_ChannelState", data: dict) -> None:
             "type": "narration",
             "text": str(data.get("text", "")),
             "ts": data.get("timestamp") or _now_iso(),
+        })
+    elif mtype == "side_answer":
+        # What became of a question a bridge asked beside the running turn
+        # (the agent's ``ask`` frame): only the bridge that asked acts on it.
+        await _broadcast(ch, {
+            "type": "side_answer",
+            **{k: str(data.get(k) or "") for k in ("ask_id", "verdict", "text", "measured")},
+            "ts": _now_iso(),
         })
     elif mtype == "status":
         event = {

@@ -110,6 +110,7 @@ function logRowToMessage(r: LogRow): ChatMessage {
     ...(meta.narration ? { narration: true } : {}),
     ...(meta.jev ? { jev: true } : {}),
     ...(meta.note ? { note: String(meta.note) } : {}),
+    ...(asideMark(meta.aside) ? { aside: asideMark(meta.aside) } : {}),
     ...(meta.team ? { team: String(meta.team) } : {}),
     ...(meta.team_follow_up ? { teamFollowUp: String(meta.team_follow_up), teamRound: Number(meta.team_round) || 0 } : {}),
     ...(typeof meta.file_size === 'number' ? { fileSize: meta.file_size } : {}),
@@ -120,6 +121,13 @@ function logRowToMessage(r: LogRow): ChatMessage {
   // A runtime message an earlier client stored as the user's own.
   if (role === 'user' && r.origin && injectedAs(r.origin)) return asNote(msg, r.origin)
   return msg
+}
+
+/** What was asked beside a run, from a log row, or undefined. */
+function asideMark(raw: unknown): ChatMessage['aside'] {
+  if (!raw || typeof raw !== 'object') return undefined
+  const a = raw as Record<string, unknown>
+  return { question: String(a.question || ''), measured: String(a.measured || '') }
 }
 
 /** A scheduled task's marker from a frame or a log row, or undefined. */
@@ -350,6 +358,10 @@ export interface HeldMessage {
    *  it (ms): the agent may have it after all, and a replay that shows it
    *  drops this one (dropTakenHeld) instead of sending it twice. */
   sentAt?: number
+  /** Being put to the running turn as a question about its current step
+   *  (askAside). Answered, it is taken out of the held ones; else it waits on.
+   *  Of this page only, never kept. */
+  asking?: boolean
 }
 
 let _heldCounter = 0
@@ -529,6 +541,7 @@ async function _flushMessages() {
               ...(m.jev ? { jev: true } : {}),
               ...(m.healed ? { healed: true, ...(m.healedFrom ? { agent_session: m.healedFrom } : {}) } : {}),
               ...(m.note ? { note: m.note } : {}),
+              ...(m.aside ? { aside: m.aside } : {}),
               ...(m.team ? { team: m.team } : {}),
               ...(m.teamFollowUp ? { team_follow_up: m.teamFollowUp, team_round: m.teamRound ?? 0 } : {}),
               ...(m.fileSize !== undefined ? { file_size: m.fileSize } : {}),
@@ -802,6 +815,41 @@ const _turns = new Map<string, number>()
  *  its own. */
 type TurnInsert = { kind: 'queue'; item: QueuedMessage } | { kind: 'held'; held: HeldMessage }
 const _inserts = new Map<string, TurnInsert[]>()
+/** Questions put to the running turn on the side, by ask id, until the agent
+ *  says what became of them (`side_answer`): the held message each one is, or
+ *  null for the "What's happening?" button. */
+const ATTACHED_LINE = /^\[Attached (?:file|image): /m   // a message with files is work, not a question
+const _asks = new Map<string, { key: string; heldId: string | null; timer: ReturnType<typeof setTimeout> }>()
+// The agent gives its model a minute; past this the message simply waits.
+const ASK_TTL_MS = 80000
+let _askCounter = 0
+
+/** Put words to the running turn as a question about the step it is on
+ *  (ws `ask`): a held message, or none for "What's happening?". */
+function askAside(key: string, held: HeldMessage | null): boolean {
+  const s = useChatStore.getState().sessions.get(key)
+  if (!s?.toolRunning || !s.busy || s.stopping || !s.connected) return false
+  const askId = `ask-${Date.now()}-${++_askCounter}`
+  _asks.set(askId, { key, heldId: held?.id ?? null, timer: setTimeout(() => endAsk(askId), ASK_TTL_MS) })
+  if (!held) updateSession(key, { asking: true })
+  s.ws.sendAsk(askId, held?.content ?? '')
+  return true
+}
+
+/** A question is over (answered, left to wait, or never heard of again). */
+function endAsk(askId: string) {
+  const ask = _asks.get(askId)
+  if (!ask) return null
+  clearTimeout(ask.timer)
+  _asks.delete(askId)
+  const s = useChatStore.getState().sessions.get(ask.key)
+  if (s && ask.heldId === null) updateSession(ask.key, { asking: false })
+  if (s && ask.heldId !== null && s.held.some((h) => h.id === ask.heldId && h.asking)) {
+    updateSession(ask.key, { held: s.held.map((h) => (h.id === ask.heldId ? { ...h, asking: undefined } : h)) })
+  }
+  return ask
+}
+
 /** When each lane last went idle by the agent's word (its "ready"). */
 const _idleAt = new Map<string, number>()
 /** The task each lane had in flight when the page loaded, until the lane's
@@ -1926,6 +1974,12 @@ interface ChatSession {
    *  how long it has been quiet), shown under the busy line. Null between
    *  commands and whenever the agent is free. */
   liveOutput?: LiveOutput | null
+  /** Runtime only: the agent is on one long step (a command, a download): its
+   *  model is free, so a question about the step can be answered now. The
+   *  agent says when it begins and ends; one that never does isn't asked. */
+  toolRunning?: boolean
+  /** Runtime only: "What's happening?" was pressed and not yet answered. */
+  asking?: boolean
   models: AgentModelInfo[]
   personalities: AgentPersonalityInfo[]
   activeModel: string
@@ -2071,6 +2125,9 @@ interface ChatStore {
    *  when no turn is on to take it. If the turn ends as it goes, it is held
    *  again (as that one message) and sent by itself. */
   sendHeldInTurn: (key: string) => boolean
+  /** "What's happening?" — ask about the step the agent is on, beside the
+   *  run. False when it is on none that can be asked about. */
+  askWhatsHappening: (key: string) => boolean
   /** Wake the agent of a chat that is held asleep (see ChatSession.asleep). */
   wakeAgent: (key: string) => void
   sendBtw: (containerId: string, content: string) => void
@@ -2684,6 +2741,31 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     ws.on('tool_stream', (data) => {
       heardFrom(key)
       noteLiveOutput(key, String(data.chunk ?? ''))
+    })
+
+    // One long step began or ended (run_watch.py): while it runs the agent
+    // can be asked about it.
+    ws.on('tool_running', (data) => {
+      heardFrom(key)
+      const s = useChatStore.getState().sessions.get(key)
+      const on = !!data.tool && !!s?.busy
+      if (s && !!s.toolRunning !== on) updateSession(key, { toolRunning: on })
+    })
+
+    // What became of a question put beside the run.
+    ws.on('side_answer', (data) => {
+      if (data.verdict === 'asking') return
+      const ask = endAsk(String(data.ask_id || ''))
+      const text = String(data.text || '').trim()
+      if (!ask || data.verdict !== 'answer' || !text) return
+      const held = useChatStore.getState().sessions.get(key)?.held ?? []
+      // Withdrawn meanwhile, or gone as a message of its own: answered there.
+      if (ask.heldId !== null && !held.some((h) => h.id === ask.heldId)) return
+      if (ask.heldId !== null) updateSession(key, { held: held.filter((h) => h.id !== ask.heldId) })
+      addMessage(key, {
+        id: nextId(), role: 'system', content: text, timestamp: new Date().toISOString(),
+        aside: { question: String(data.question || '') || "What's happening?", measured: String(data.measured || '') },
+      })
     })
 
     ws.on('narration', (data) => {
@@ -3420,7 +3502,12 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     const hold = !opts?.fromQueue && !opts?.released && !isSlashCommand(content) && !session.closed
       && (session.held.length > 0 || (!sleeping && (session.busy || session.stopping || !session.connected)))
     if (hold) {
-      updateSession(containerId, { held: [...session.held, { id: nextHeldId(), content, at: Date.now() }] })
+      const waiting: HeldMessage = { id: nextHeldId(), content, at: Date.now() }
+      // On a long step the agent's model is free: if this only asks about the
+      // step, it is answered now (side_answer) and never sent as a message.
+      const ask = !!session.toolRunning && session.busy && !session.stopping && session.connected && !ATTACHED_LINE.test(content)
+      updateSession(containerId, { held: [...session.held, ask ? { ...waiting, asking: true } : waiting] })
+      if (ask) askAside(containerId, waiting)
       // Asleep: waking it is asking for it (what is held goes on its welcome).
       if (session.asleep && !session.connected) get().wakeAgent(containerId)
       // Free already (only behind others waiting): it goes with them in a moment.
@@ -3474,6 +3561,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     _inserts.set(key, [...(_inserts.get(key) ?? []), { kind: 'held', held: batch }])
     updateSession(key, { held: rest })
     return true
+  },
+
+  askWhatsHappening: (key) => {
+    if (get().sessions.get(key)?.asking) return false
+    return askAside(key, null)
   },
 
   wakeAgent: (key) => {
@@ -4110,6 +4202,7 @@ function updateSession(containerId: string, patch: Partial<ChatSession>) {
     if (!updated.busy && updated.stopping) updated.stopping = false
     // A free agent runs no command.
     if (!updated.busy && updated.liveOutput) updated.liveOutput = null
+    if (!updated.busy && updated.toolRunning) updated.toolRunning = false
     // The one place every "agent is free again" passes through (status idle,
     // a reply, an error, a stop that landed, a command result): the queue
     // may go on.

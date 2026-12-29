@@ -61,6 +61,11 @@ def more_time(seconds: float) -> bool:
     return True
 
 
+def current_deadline() -> _Deadline | None:
+    """From inside a tool call: when it times out (``.at``, loop time)."""
+    return _DEADLINE.get()
+
+
 def _loggable_args(arguments: dict[str, Any]) -> dict[str, Any]:
     """The call's own arguments, each cut short, for the "Executing tool" line.
 

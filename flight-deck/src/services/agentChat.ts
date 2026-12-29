@@ -88,6 +88,11 @@ export interface ChatMessage {
    *  was asked, and which follow-up of the team it is. */
   teamFollowUp?: string
   teamRound?: number
+  /** A question about the step the agent was on, answered beside the run
+   *  (run_watch.py): `content` is the answer, this what was asked and the
+   *  figures it rests on. The row is a `system` one — neither a turn of yours
+   *  nor the turn's reply. */
+  aside?: { question: string; measured: string }
 }
 
 export interface TaskMark {
@@ -531,6 +536,14 @@ export class AgentChatWS {
   sendBtw(content: string, opts?: { runningOnly?: boolean }) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
     this.ws.send(JSON.stringify({ type: 'btw', content, ...(opts?.runningOnly ? { running_only: true } : {}) }))
+  }
+
+  /** Ask about the step that is running now, beside the run: the agent
+   *  answers with `side_answer` frames naming `askId`. Without words it is
+   *  "What's happening?", which always gets an answer. */
+  sendAsk(askId: string, content: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    this.ws.send(JSON.stringify({ type: 'ask', ask_id: askId, content }))
   }
 
   cancel() {

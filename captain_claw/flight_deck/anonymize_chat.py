@@ -40,7 +40,7 @@ SETTING_TTL = 15.0
 SKIP_TYPES = frozenset({"response_stream", "usage", "turn_usage", "status", "session_info", "welcome", "pong"})
 
 # Frames whose text the model wrote (a chat_message only from the assistant).
-MODEL_FRAMES = frozenset({"thinking", "narration", "question"})
+MODEL_FRAMES = frozenset({"thinking", "narration", "question", "side_answer"})
 SEEN_MAX = 20_000
 
 _STATE: dict[str, tuple[tuple[Any, ...], engine.VaultState]] = {}
