@@ -166,10 +166,13 @@ async def test_pipes_held_from_outside_do_not_hold_the_answer(tools, nap, monkey
     assert not result.success and time.monotonic() - started < PROMPT_S
 
 
-async def test_a_command_whose_output_cannot_be_read_is_not_left_running(tools, nap):
-    result = await tools.execute(
-        "shell", {"command": f"{PY} -c \"print('x' * 200000)\"; {nap}"})
-    assert not result.success
+async def test_a_command_whose_output_cannot_be_read_is_not_left_running(tools, nap, monkeypatch):
+    async def _broken(self, n=-1):
+        raise OSError("the pipe is broken")
+
+    monkeypatch.setattr(asyncio.StreamReader, "read", _broken)
+    result = await tools.execute("shell", {"command": f"echo first; {nap}"})
+    assert not result.success and "the pipe is broken" in result.error
     assert await _gone(nap)
 
 
