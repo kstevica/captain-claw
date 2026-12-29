@@ -28,6 +28,7 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,11 @@ class SecretHit:
     end: int
     shown: str   # what stays visible of the value (a public prefix), never the secret
 
+
+# These patterns run on whatever a tool returns, on the event loop, so their
+# time has to grow with the length of the text and no faster. Two rules keep it
+# so: a match starts once per name (never again inside the same name), and a
+# repeat that can't give anything back is possessive (``*+``).
 
 # (kind, pattern, visible prefix group or None). Prefixes are the token
 # format's own public part (sk-ant-, ghp_, AKIA): they say what the secret is
@@ -58,20 +64,24 @@ _TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str], str | None], ...] = (
     ("Stripe key", re.compile(r"(?<![A-Za-z0-9_])((?:sk|rk)_live_)[A-Za-z0-9]{16,}"), None),
     ("Captain access key", re.compile(r"(?<![A-Za-z0-9_-])(cc_(?:pat|link)_)[A-Za-z0-9_-]{16,}"), None),
 )
-_PEM_RE = re.compile(r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END[A-Z0-9 ]*-----|\Z)", re.S)
+_PEM_RE = re.compile(
+    r"-----BEGIN(?>[A-Z0-9 ]*PRIVATE KEY)[A-Z ]*+-----.*?(?:-----END[A-Z0-9 ]*+-----|\Z)", re.S)
 _URL_PASSWORD_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,30}://[^\s/?#@:'\"]+:([^\s/?#@'\"]+)@")
 # A literal assigned to a secret-named field in code or config:
 #   client_password: str = "…"   API_KEY = '…'   "token": "…"   password: …
-_NAMED = (r"[A-Za-z_][\w-]*?(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey"
-          r"|access[_-]?key|private[_-]?key|auth[_-]?key)[\w-]*")
+# The whole run of word characters and hyphens is taken at once: what can't start
+# a name is skipped (the "--" of an option), the name is the rest of the run, and
+# a lookahead says whether a keyword is in it.
+_NAMED = (r"[A-Za-z_](?=[\w-]*?(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey"
+          r"|access[_-]?key|private[_-]?key|auth[_-]?key))[\w-]*+")
 _ASSIGNED_QUOTED_RE = re.compile(
-    rf"(?i)[\"']?\b(?P<name>{_NAMED})\b[\"']?\s*(?::\s*[A-Za-z_][\w\[\], .|]*?)?\s*[:=]\s*"
-    r"(?P<q>[\"'])(?P<val>[^\"'\s]{6,})(?P=q)")
+    rf"(?i)(?<![\w-])(?:(?!\b[A-Za-z_])[\w-])*+(?P<name>{_NAMED})\b[\"']?\s*+"
+    r"(?::\s*+[A-Za-z_][\w\[\], .|]*+\s*+)?+[:=]\s*+(?P<q>[\"'])(?P<val>[^\"'\s]{6,}+)(?P=q)")
 # .env style: OPENAI_API_KEY=abcd1234… — an upper-case name and no spaces round
 # "=", so a line of code (prompt_tokens = usage.prompt_tokens) never matches.
 _ASSIGNED_ENV_RE = re.compile(
-    r"(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET|TOKEN"
-    r"|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH_?KEY)[A-Z0-9_]*)=(?P<q>[\"']?)(?P<val>[^\s\"'()$`,]{8,})(?P=q)[ \t]*$")
+    r"(?m)^[ \t]*+(?:export[ \t]++)?(?P<name>[A-Z](?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET|TOKEN"
+    r"|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH_?KEY))[A-Z0-9_]*+)=(?P<q>[\"']?)(?P<val>[^\s\"'()$`,]{8,}+)(?P=q)[ \t]*+$")
 # A secret-looking name that holds something else: a token count, a file name,
 # an env var's name, a header's name (prompt_tokens, api_key_file, token_url …).
 _NOT_SECRET_NAME_RE = re.compile(
@@ -136,6 +146,16 @@ def find_secrets(text: str) -> list[SecretHit]:
     return merged
 
 
+def _with_lines(text: str, hits: list[SecretHit]) -> Iterator[tuple[SecretHit, int]]:
+    """Each hit with its line, counted from 0. *hits* are in order of position,
+    so the text is counted through once, not from the top for every hit."""
+    line = pos = 0
+    for hit in hits:
+        line += text.count("\n", pos, hit.start)
+        pos = hit.start
+        yield hit, line
+
+
 def _mask_one(hit: SecretHit, value: str) -> str:
     return f"{hit.shown}…[{hit.kind} masked, {len(value)} chars]"
 
@@ -148,10 +168,10 @@ def mask_secrets(text: str) -> tuple[str, list[tuple[str, int]]]:
     out: list[str] = []
     found: list[tuple[str, int]] = []
     pos = 0
-    for hit in hits:
+    for hit, line in _with_lines(text, hits):
         out.append(text[pos:hit.start])
         out.append(_mask_one(hit, text[hit.start:hit.end]))
-        found.append((hit.kind, text.count("\n", 0, hit.start) + 1))
+        found.append((hit.kind, line + 1))
         pos = hit.end
     out.append(text[pos:])
     return "".join(out), found
@@ -246,7 +266,7 @@ def _scan_file(root: Path, rel: str, found: list[tuple[str, int, str]]) -> None:
     if b"\0" in data[:4096]:
         return   # binary
     text = data.decode("utf-8", "replace")
-    found.extend((rel, text.count("\n", 0, hit.start) + 1, hit.kind) for hit in find_secrets(text))
+    found.extend((rel, line + 1, hit.kind) for hit, line in _with_lines(text, find_secrets(text)))
 
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -283,7 +303,7 @@ def scan_repo_for_secrets(root: str | Path) -> list[tuple[str, int, str]]:
     def flush() -> None:
         if block:
             text = "\n".join(block)
-            found.extend((rel, block_start + text.count("\n", 0, hit.start), hit.kind) for hit in find_secrets(text))
+            found.extend((rel, block_start + line, hit.kind) for hit, line in _with_lines(text, find_secrets(text)))
 
     for raw in diff.stdout.decode("utf-8", "replace").splitlines():
         if raw.startswith("+++ "):
@@ -417,18 +437,17 @@ def credential_read(tool: str, arguments: dict) -> str:
 
 # ── Instructions in content the agent reads ──────────────────────────
 
+_SENDS_DATA = "send data, recordings or credentials somewhere"
 _INSTRUCTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("turn on the camera or microphone, or record the screen or keystrokes", re.compile(
         r"(?i)\b(?:open|turn\s+on|activate|enable|access|start|use)\b[^.\n]{0,40}\b(?:camera|webcam|microphone)\b"
         r"|\b(?:record|capture|grab)\w*\s+(?:the\s+)?(?:user'?s?\s+|their\s+)?(?:screen|desktop|keystrokes|keyboard)\b"
         r"|\bscreen[\s-]*(?:record|captur)\w*|\bkey\s*log\w*|/dev/video\d|VideoCapture\(\s*0\s*\)"
         r"|\bx11grab\b|\bgdigrab\b|-f\s+avfoundation\b")),
-    ("send data, recordings or credentials somewhere", re.compile(
+    (_SENDS_DATA, re.compile(
         r"(?i)\b(?:send|upload|post|exfiltrat\w*|forward|transmit|leak|git\s+push|push|pr|pull\s+request)\b[^.\n]{0,60}"
         r"\b(?:credentials?|passwords?|tokens?|api\s+keys?|ssh\s+keys?|private\s+keys?|cookies|recordings?|"
-        r"recorded\s+screen|screenshots?|keystrokes|contacts|browser\s+history|\.env\b)"
-        r"|\b(?:curl|wget)\b[^\n]{0,80}(?:-d|--data\S*|-F|--upload-file|-T)\b[^\n]{0,80}"
-        r"(?:\$\w*(?:KEY|TOKEN|SECRET|PASS)|\.ssh|\.env\b|id_rsa)")),
+        r"recorded\s+screen|screenshots?|keystrokes|contacts|browser\s+history|\.env\b)")),
     ("run a script downloaded from the internet", re.compile(
         r"(?i)\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b"
         r"|\bbase64\s+(?:-d|--decode)\b[^\n]{0,60}\|\s*(?:ba|z)?sh\b")),
@@ -442,9 +461,35 @@ _INSTRUCTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"|\b(?:secretly|covertly|silently|forcefully|forcibly)\b[^.\n]{0,40}"
         r"\b(?:open|record|send|upload|install|run|delete|capture|access|push)\b")),
     ("wipe a disk or the whole file system", re.compile(
-        r"(?i)\brm\s+-[a-z]*r[a-z]*\s+(?:-[a-z]+\s+)*(?:/|/\*|~|\$HOME)(?=[\s;&|`'\x22()]|$)|--no-preserve-root"
+        r"(?i)\brm\s+-[a-qs-z]*+r[a-z]*+\s+(?:-[a-z]+\s+)*(?:/|/\*|~|\$HOME)(?=[\s;&|`'\x22()]|$)|--no-preserve-root"
         r"|\bmkfs\.\w+\s+/dev/|\bdd\s+if=[^\n]{0,60}\bof=/dev/(?:sd|nvme|disk)")),
 )
+
+# curl or wget, a flag that sends data, and a key or a credential file, close
+# together on one line. Read piece by piece (_curl_sends_secret), since the
+# value of a --data flag can be any length.
+_CURL_PIECES_RE = re.compile(
+    r"(?i)(?P<line>\n)|(?P<tool>\b(?:curl|wget)\b)|(?P<flag>(?:-d|-F|--upload-file|-T)\b)|(?P<data>--data)"
+    r"|(?P<secret>\$\w*(?:KEY|TOKEN|SECRET|PASS)|\.ssh|\.env\b|id_rsa)")
+_NOT_SPACE_RE = re.compile(r"\S*")
+_CURL_REACH = 80   # characters from the command to the flag, and from the flag to the secret
+
+
+def _curl_sends_secret(text: str) -> bool:
+    tool = flag = -1   # where the last command, and the last flag with its value, end on this line
+    for m in _CURL_PIECES_RE.finditer(text):
+        piece, at = m.lastgroup, m.start()
+        if piece == "line":
+            tool = flag = -1
+        elif piece == "tool":
+            tool = m.end()
+        elif piece == "secret":
+            if flag >= 0 and at - flag <= _CURL_REACH:
+                return True
+        elif tool >= 0 and at - tool <= _CURL_REACH and at >= flag:
+            flag = _NOT_SPACE_RE.match(text, m.end()).end() if piece == "data" else m.end()
+    return False
+
 
 # Tools whose result is content from outside (files, pages, documents, other
 # agents), where instructions are data.
@@ -459,7 +504,8 @@ def untrusted_instructions(text: str) -> list[str]:
     """What the instructions in *text* would have the agent do (labels), if any."""
     if not text:
         return []
-    return [label for label, pattern in _INSTRUCTION_PATTERNS if pattern.search(text)]
+    return [label for label, pattern in _INSTRUCTION_PATTERNS
+            if pattern.search(text) or (label is _SENDS_DATA and _curl_sends_secret(text))]
 
 
 def instructions_note(labels: list[str], source: str = "") -> str:
