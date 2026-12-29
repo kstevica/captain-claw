@@ -45,9 +45,11 @@ def _config(monkeypatch, tmp_path):
     import captain_claw.microsoft_oauth_manager as mm
     mm._TOKENS = None
     mm._CONNECTED = (False, 0.0)
+    mm._NOT_CONNECTED_AT = 0.0
     yield cfg
     mm._TOKENS = None
     mm._CONNECTED = (False, 0.0)
+    mm._NOT_CONNECTED_AT = 0.0
     agent_secret.reset_cache_for_tests()
 
 
@@ -141,6 +143,39 @@ class TestManager:
         with pytest.raises(RuntimeError) as exc:
             await MicrosoftOAuthManager().access_token()
         assert str(exc.value) == NOT_CONNECTED
+
+    async def test_not_connected_is_not_refetched_each_turn(self, monkeypatch):
+        """A 404 is held: is_connected() runs once a turn, and without the hold
+        a never-connected owner made the agent 404 Flight Deck every turn."""
+        from captain_claw.microsoft_oauth_manager import MicrosoftOAuthManager
+
+        seen = self._fd(monkeypatch, lambda r: httpx.Response(404, json={"detail": "not connected"}))
+        assert await MicrosoftOAuthManager().is_connected() is False
+        assert await MicrosoftOAuthManager().is_connected() is False
+        assert await MicrosoftOAuthManager().get_tokens() is None
+        assert len(seen) == 1  # the 404 was asked once, then held
+
+    async def test_hold_lifts_when_microsoft_is_connected(self, monkeypatch):
+        """Once the hold window passes, a now-connected owner is picked up."""
+        import captain_claw.microsoft_oauth_manager as mm
+        from captain_claw.microsoft_oauth_manager import MicrosoftOAuthManager
+
+        state = {"code": 404}
+
+        def handler(r):
+            if state["code"] == 404:
+                return httpx.Response(404, json={"detail": "not connected"})
+            return httpx.Response(200, json={
+                "access_token": "MS", "expires_at": time.time() + 3600, "scope": "Mail.Read"})
+
+        seen = self._fd(monkeypatch, handler)
+        assert await MicrosoftOAuthManager().is_connected() is False
+        assert await MicrosoftOAuthManager().is_connected() is False
+        assert len(seen) == 1
+        state["code"] = 200
+        mm._NOT_CONNECTED_AT = time.time() - (mm._NEG_CACHE_S + 1)  # window elapsed
+        assert await MicrosoftOAuthManager().is_connected() is True
+        assert len(seen) == 2
 
     async def test_refusal_keeps_flight_decks_reason(self, monkeypatch):
         from captain_claw.microsoft_oauth_manager import MicrosoftOAuthManager, MicrosoftRefused

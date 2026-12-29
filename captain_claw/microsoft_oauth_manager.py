@@ -53,6 +53,14 @@ _TOKENS: MicrosoftOAuthTokens | None = None
 _TOKENS_AT: float = 0.0
 _TOKEN_REUSE_S = 60.0
 
+# When Flight Deck says Microsoft isn't connected (404), don't ask again for
+# this long. is_connected() runs once an agent turn, so without this a never-
+# connected owner made the agent fetch /fd/microsoft/access_token — a 404 —
+# on every turn (2k+ of them on the Pi). Rechecked within a minute, so
+# connecting Microsoft is still noticed about as fast as a disconnect is.
+_NOT_CONNECTED_AT: float = 0.0
+_NEG_CACHE_S = 60.0
+
 
 def _mark(connected: bool) -> None:
     global _CONNECTED
@@ -102,7 +110,7 @@ class MicrosoftOAuthManager:
         """The owner's tokens — None when Microsoft isn't connected (or Flight
         Deck can't be reached). Raises :class:`MicrosoftRefused` for a member's
         turn or a 401/403 from Flight Deck, keeping its reason."""
-        global _TOKENS, _TOKENS_AT
+        global _TOKENS, _TOKENS_AT, _NOT_CONNECTED_AT
         if self._member_call():
             raise MicrosoftRefused(0, MEMBER_REFUSED)
         base = self._base()
@@ -113,6 +121,9 @@ class MicrosoftOAuthManager:
                 and time.time() - _TOKENS_AT < _TOKEN_REUSE_S):
             _mark(True)
             return _TOKENS
+        if _NOT_CONNECTED_AT and time.time() - _NOT_CONNECTED_AT < _NEG_CACHE_S:
+            _mark(False)  # known not-connected; don't ask Flight Deck again yet
+            return None
         try:
             headers = GoogleOAuthManager._flight_deck_headers(as_speaker=False)
             async with httpx.AsyncClient(timeout=15) as client:
@@ -123,6 +134,7 @@ class MicrosoftOAuthManager:
         if resp.status_code == 404:
             _forget()
             _mark(False)
+            _NOT_CONNECTED_AT = time.time()
             return None
         if resp.status_code in (401, 403):
             detail = ""
@@ -152,8 +164,10 @@ class MicrosoftOAuthManager:
         if not tokens.access_token:
             _forget()
             _mark(False)
+            _NOT_CONNECTED_AT = time.time()
             return None
         _TOKENS, _TOKENS_AT = tokens, time.time()
+        _NOT_CONNECTED_AT = 0.0  # connected again: drop the not-connected hold
         _mark(True)
         return tokens
 

@@ -128,6 +128,12 @@ def test_a_failing_source_waits_longer_each_time():
             agent_mail._failed("u1", "gmail", "x")
         assert agent_mail._FAILS[("u1", "gmail")][1] - time.time() <= agent_mail._BACKOFF_MAX_S + 1
         assert not agent_mail._backing_off("u1", "outlook")
+        # An IMAP account that never resolves (a bad host) backs off the same
+        # way, per account, instead of failing and logging on every pass.
+        assert not agent_mail._backing_off("u1", "imap:acct-1")
+        agent_mail._failed("u1", "imap:acct-1", "Can't find the server mail.example.com")
+        assert agent_mail._backing_off("u1", "imap:acct-1")
+        assert not agent_mail._backing_off("u1", "imap:acct-2")
     finally:
         agent_mail._FAILS.clear()
 
