@@ -2218,6 +2218,7 @@ class AgentOrchestrationMixin:
         # below. The request last sent is what the ID check reads as given.
         self._fabrication_retry_count: int = 0
         self._turn_request_messages: list[Message] | None = None
+        self._turn_request_tools: list[Any] | None = None
         # Reset per-turn malformed / cut-off tool-call retry counter. Bumped
         # each time a truncated-JSON, length-truncated, or guard-refused tool
         # call is turned into a forced corrective re-issue. Off (0) unless the
@@ -2398,7 +2399,8 @@ class AgentOrchestrationMixin:
             text, success = self._extra_work_rescue(text, success)
             self._course_finish(text, success, turn_usage)
             self._emit_thinking("", phase="done")
-            self._turn_request_messages = None   # held for the made-up ID check only
+            self._turn_request_messages = None   # held for the made-up ID check and run_watch
+            self._turn_request_tools = None
             self._turn_steps = None              # no step limit to raise once it ends
             self._turn_steps_grant = None
             if planning_pipeline is not None:
@@ -3709,6 +3711,9 @@ class AgentOrchestrationMixin:
                 # What the model is given in this call (the made-up ID check
                 # reads it as known).
                 self._turn_request_messages = messages
+                # …and with which tools: a question asked while a tool runs
+                # goes out on the same request (run_watch).
+                self._turn_request_tools = tool_defs if tool_defs else None
                 try:
                     response = await self._complete_with_guards(
                         messages=messages,

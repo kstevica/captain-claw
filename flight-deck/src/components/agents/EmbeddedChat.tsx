@@ -480,7 +480,8 @@ function EmbeddedMessage({ message, agentHost, agentPort, agentAuth }: { message
 
   if (message.role === 'system') {
     // A runtime message for the agent: what it is, not its text.
-    const text = message.note ? noteSummary(message.note, message.content).label : message.content
+    const text = message.note ? noteSummary(message.note, message.content).label
+      : message.aside ? `${message.aside.question} — ${message.content}` : message.content
     return (
       <div className="mb-2 flex justify-center">
         <div className="rounded bg-zinc-800/40 px-2 py-1">

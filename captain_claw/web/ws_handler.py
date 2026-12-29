@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -497,6 +497,43 @@ def turn_in_flight(server: WebServer, ws: web.WebSocketResponse, agent: Agent) -
     return bool(getattr(server, "_busy", False))
 
 
+_ASIDE_TASKS: set[Any] = set()
+
+
+async def _answer_aside(server: WebServer, ws: web.WebSocketResponse, data: dict) -> None:
+    """Answer an ``ask`` frame, to the socket that asked only.
+
+    ``side_answer`` says what became of it: ``asking`` (at once: it is being
+    looked at), then ``answer`` with the text, or ``later`` — not a question
+    about the running step, or nothing is running: the message goes the way
+    any message does. An ``ask`` without content is the chat's "What's
+    happening?" and always gets an answer."""
+    from captain_claw import run_watch
+
+    question = str(data.get("content") or "").strip()
+    frame: dict[str, Any] = {"type": "side_answer", "ask_id": str(data.get("ask_id") or "")[:80]}
+    answer = None
+    try:
+        agent = await server.resolve_agent(ws)
+        # A visitor's or a member's turn is not watched (run_watch).
+        if agent is not None and not getattr(ws, "_public_session_id", None):
+            await server._send(ws, {**frame, "verdict": "asking"})
+            answer = await run_watch.ask(agent, question)
+            # The turn ended while the model wrote: the message is on its way
+            # as a turn of its own, and is answered there.
+            if question and not turn_in_flight(server, ws, agent):
+                answer = None
+    except Exception as exc:
+        log.warning("Side question failed", error=str(exc))
+    if answer is None:
+        await server._send(ws, {**frame, "verdict": "later"})
+        return
+    await server._send(ws, {
+        **frame, "verdict": "answer", "question": question,
+        "text": answer.text, "measured": answer.measured,
+    })
+
+
 async def handle_ws_message(
     server: WebServer, ws: web.WebSocketResponse, data: dict
 ) -> None:
@@ -914,6 +951,15 @@ async def handle_ws_message(
                     "busy": _running,
                     "content": f"Got it — noted for the remaining steps: *{btw_content}*",
                 })
+
+    elif msg_type == "ask":
+        # A question about the step that is running now, answered beside the
+        # run (run_watch) — off this socket's reader: Stop must still get in.
+        import asyncio
+
+        task = asyncio.create_task(_answer_aside(server, ws, data))
+        _ASIDE_TASKS.add(task)
+        task.add_done_callback(_ASIDE_TASKS.discard)
 
     elif msg_type == "set_model":
         # Switch model for the current session via direct WebSocket message.

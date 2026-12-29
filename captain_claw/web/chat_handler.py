@@ -1925,6 +1925,15 @@ async def _run_agent(
     elif _is_side_lane:
         agent._lane_busy = True  # type: ignore[attr-defined]
 
+    # A long step of a turn its owner waits on reports on itself and can be
+    # asked about. Not a visitor's or a member's (it names commands and files),
+    # nor one no person reads (a job, a worker, another agent's request).
+    from captain_claw import run_watch
+    from captain_claw.agent_reasoning_mixin import _is_fd_spawned_worker
+
+    run_watch.begin_turn(agent, watched=not (
+        is_public or speaker_key or no_broadcast or automation is not None or _is_fd_spawned_worker()))
+
     # Who started this turn — read by the mail-write guard and soft checks.
     # A frame without a marker is a person typing — except in an FD-spawned
     # worker or a being, where the process default (deny) stays (J7).
@@ -2417,6 +2426,7 @@ async def _run_agent(
         else:
             server._busy = False
             server._active_task = None
+        run_watch.end_turn(agent)
         # Clear any /btw instructions accumulated during this task. One added after the model was last
         # asked (while the final answer was being written) was read by nobody: whoever added it is told
         # which, and sends it as its own message.

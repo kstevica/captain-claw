@@ -14,7 +14,9 @@ import posixpath
 import re
 from typing import Any
 
-from captain_claw import checkin_turn, exam_turn, jev_block_review, loop_guards, mail_authority, turn_register
+from captain_claw import (
+    checkin_turn, exam_turn, jev_block_review, loop_guards, mail_authority, run_watch, turn_register,
+)
 from captain_claw.config import get_config
 from captain_claw.context_spill import SPILL_TOOLS as _SPILL_TOOLS
 from captain_claw.context_spill import governor_enabled as _governor_enabled
@@ -2146,7 +2148,7 @@ class AgentToolLoopMixin:
                         [_result_content] + [tool_image_marker(p) for p in result.images])
                 self._add_session_message(
                     role="tool",
-                    content=_result_content,
+                    content=_result_content + run_watch.asked_note(self),
                     tool_call_id=tc.id,
                     tool_name=tc.name,
                     tool_arguments=arguments if isinstance(arguments, dict) else None,
@@ -2568,7 +2570,7 @@ class AgentToolLoopMixin:
 
                 self._add_session_message(
                     role="tool",
-                    content=f"Error: {str(e)}",
+                    content=f"Error: {str(e)}" + run_watch.asked_note(self),
                     tool_call_id=tc.id,
                     tool_name=tc.name,
                     tool_arguments=arguments if isinstance(arguments, dict) else None,

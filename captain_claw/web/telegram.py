@@ -25,7 +25,7 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from captain_claw import mail_authority
+from captain_claw import mail_authority, run_watch
 from captain_claw.instructions import InstructionLoader
 from captain_claw.logging import get_logger
 from captain_claw.session import Session, get_session_manager
@@ -651,6 +651,11 @@ async def _handle_telegram_message(server: WebServer, message: TelegramMessage) 
             # Store the chat_id on the agent so delegate callbacks can route back here
             user_agent._telegram_chat_id = message.chat_id  # type: ignore[attr-defined]
 
+        # While a long step runs, a question about it is answered at once,
+        # beside the run; anything else waits its turn as before.
+        if not attachment_lines and await _tg_answer_aside(server, message, user_agent, text, owner=owner):
+            return
+
         # A model that sees images gets the photo inline (its marker); any other
         # has it described first — a vision model or a multimodal peer — as the
         # chat path does for WhatsApp and Flight Deck.
@@ -1271,6 +1276,7 @@ async def _tg_process_with_typing(
                 # The main agent's own hook (the web chat's) comes back after.
                 prev_narration = getattr(user_agent, "narration_callback", None)
                 user_agent.narration_callback = narration
+                run_watch.begin_turn(user_agent, watched=True)
                 agent_text = text
                 if analyze_videos:
                     from captain_claw.web.chat_handler import _prefix_video_analysis
@@ -1292,6 +1298,7 @@ async def _tg_process_with_typing(
                             user_agent, channel="telegram", source="telegram", source_label="Telegram")
                         response = await user_agent.complete(agent_text)
                 finally:
+                    run_watch.end_turn(user_agent)
                     user_agent.narration_callback = prev_narration
                     if narration is not None:
                         await narration.drain()  # the answer always lands last
@@ -1416,6 +1423,28 @@ async def _tg_process_with_typing(
                 pass
 
 
+async def _tg_answer_aside(
+    server: WebServer, message: Any, user_agent: Agent, text: str, *, owner: bool,
+) -> bool:
+    """Answer *text* beside the running turn when it asks about the step that
+    is running now. False: it is a message like any other."""
+    call = run_watch.current(user_agent)
+    if call is None or call.elapsed < run_watch.ASK_AFTER_S:
+        return False
+    bridge = server._telegram_bridge
+    if bridge:
+        with contextlib.suppress(Exception):
+            await bridge.send_chat_action(chat_id=message.chat_id, action="typing")
+    answer = await run_watch.ask(user_agent, text)
+    if answer is None:
+        return False
+    said = f"{answer.text}\n\n({answer.measured})" if answer.measured else answer.text
+    restore = _tg_restorer(user_agent) if owner else None
+    await _tg_send(server, message.chat_id, await restore(said) if restore else said,
+                   reply_to_message_id=message.message_id)
+    return True
+
+
 # ── Telegram helpers ──────────────────────────────────────────────
 
 
@@ -1457,6 +1486,12 @@ class _TgNarration:
         if not text:
             return
         self.texts.append(text)
+        self._tail = asyncio.get_running_loop().create_task(self._send(text, self._tail))
+
+    def report(self, text: str) -> None:
+        """A running step's own report (run_watch): sent in order with the
+        blurbs, but no part of the answer — it isn't the model's word, and a
+        file its command names is not one to hand over."""
         self._tail = asyncio.get_running_loop().create_task(self._send(text, self._tail))
 
     async def _send(self, text: str, prev: asyncio.Task[None] | None) -> None:

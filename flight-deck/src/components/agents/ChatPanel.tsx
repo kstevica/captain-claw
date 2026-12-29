@@ -835,7 +835,7 @@ function ChatContent({
   onQueue,
   onCancel,
 }: {
-  session: { containerId: string; containerName: string; messages: ChatMessage[]; connected: boolean; busy: boolean; statusText: string; liveOutput?: LiveOutput | null; nextStepOptions?: NextStepOption[]; liveTurnUsage?: TokenUsage | null; closed?: { code: number; reason: string } | null; unreachable?: string | null; asleep?: boolean; waking?: boolean; hasOlder?: boolean; hasNewer?: boolean; holdScrollUntil?: number; reasoning?: ReasoningProfile | null; modelSwitch?: ModelSwitchInfo | null; held?: HeldMessage[]; stopping?: boolean }
+  session: { containerId: string; containerName: string; messages: ChatMessage[]; connected: boolean; busy: boolean; statusText: string; liveOutput?: LiveOutput | null; toolRunning?: boolean; asking?: boolean; nextStepOptions?: NextStepOption[]; liveTurnUsage?: TokenUsage | null; closed?: { code: number; reason: string } | null; unreachable?: string | null; asleep?: boolean; waking?: boolean; hasOlder?: boolean; hasNewer?: boolean; holdScrollUntil?: number; reasoning?: ReasoningProfile | null; modelSwitch?: ModelSwitchInfo | null; held?: HeldMessage[]; stopping?: boolean }
   /** This lane's store key — for anything that reads or writes session state.
    *  The agent id lives on `session.containerId`. */
   sessionKey: string
@@ -866,6 +866,7 @@ function ChatContent({
   const wakeAgent = useChatStore((s) => s.wakeAgent)
   const cancelHeld = useChatStore((s) => s.cancelHeld)
   const sendHeldInTurn = useChatStore((s) => s.sendHeldInTurn)
+  const askWhatsHappening = useChatStore((s) => s.askWhatsHappening)
   // Asleep for being idle (or waking): what is written waits for the agent.
   const sleeping = !session.connected && (!!session.asleep || !!session.waking)
 
@@ -1261,7 +1262,24 @@ function ChatContent({
           <div className={`mb-3 text-zinc-500 ${simple ? 'text-sm' : 'text-xs'}`}>
             <div className="flex items-center gap-2" title={session.statusText || undefined}>
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              <span>{busyText(session.containerName, session.statusText)}</span>
+              <span className="min-w-0">
+                {session.toolRunning
+                  ? busyText(session.containerName, session.statusText).replace('a quick task', 'a longer task')
+                  : busyText(session.containerName, session.statusText)}
+              </span>
+              {/* On one long step the agent's model is free: ask it. */}
+              {session.toolRunning && !session.stopping && session.connected && (
+                <button
+                  type="button"
+                  data-fd-ask
+                  disabled={!!session.asking}
+                  onClick={() => askWhatsHappening(sessionKey)}
+                  title={`${session.containerName} answers right away, without stopping the work. You can also type a question about it.`}
+                  className="shrink-0 rounded px-1.5 py-0.5 font-medium text-violet-700 transition-colors hover:bg-violet-500/10 disabled:text-zinc-500 disabled:hover:bg-transparent pointer-coarse:px-2.5 pointer-coarse:py-1.5 dark:text-violet-300 dark:disabled:text-zinc-500"
+                >
+                  {session.asking ? 'Having a look…' : "What's happening?"}
+                </button>
+              )}
             </div>
             {/* What the running command last printed (a script's progress),
                 or how long it has been silent. */}
@@ -2531,7 +2549,7 @@ function HeldBubble({ held, place, agentName, large, conn, sharedRef, canInsert,
   const action = 'rounded px-1.5 py-0.5 text-[11px] transition-colors pointer-coarse:px-2.5 pointer-coarse:py-1.5'
   const sent = splitSentFiles(held.content)
   const several = place.size > 1
-  const when = place.batch === 0
+  const when = held.asking ? `Asking ${agentName}…` : place.batch === 0
     ? (several ? `These ${place.size} send as one message when ${agentName} is free` : `Sends when ${agentName} is free`)
     : (several ? `These ${place.size} wait their turn, as one message` : 'Waiting its turn')
   return (
@@ -2554,7 +2572,7 @@ function HeldBubble({ held, place, agentName, large, conn, sharedRef, canInsert,
         )}
       </div>
       <div className="flex items-center gap-1">
-        {canInsert && place.batch === 0 && place.last && (
+        {canInsert && !held.asking && place.batch === 0 && place.last && (
           <button
             type="button"
             onClick={onInsert}
@@ -2907,6 +2925,26 @@ const MessageBubble = memo(function MessageBubble({ message, sourceName, agentId
             <span className="shrink-0 font-normal text-zinc-600">{formatTime(message.timestamp)}</span>
           </span>
           <div className="h-px flex-1 bg-zinc-800" />
+        </div>
+      )
+    }
+    // Asked about the step the agent was on, and answered beside the run.
+    if (message.aside) {
+      return (
+        <div id={`fd-msg-${message.id}`} data-fd-aside className="mb-4">
+          <div className="mb-3 flex justify-end">
+            <div className={`max-w-[85%] rounded-br-sm border border-violet-600/[0.12] bg-violet-600/[0.06] dark:border-violet-500/[0.18] dark:bg-violet-500/[0.11] ${large ? 'rounded-2xl px-4 py-3' : 'rounded-xl px-3.5 py-2.5'}`}>
+              <div className={`fd-markdown ${bodyText} text-zinc-200`}>
+                <MarkdownMessage content={message.aside.question} />
+              </div>
+            </div>
+          </div>
+          <div className={`fd-markdown ${bodyText} text-zinc-200`}>
+            <MarkdownMessage content={message.content} />
+          </div>
+          <p className="mt-1.5 text-xs text-zinc-500" title="Measured on the machine when you asked, not what the agent says">
+            {[formatTime(message.timestamp), message.aside.measured].filter(Boolean).join(' · ')}
+          </p>
         </div>
       )
     }

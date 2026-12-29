@@ -1242,6 +1242,7 @@ class _SentTurn:
     refusals: int = 0
     msg_id: str = ""
     carried_context: bool = False  # the frame led with _GLASSES_SYSTEM_CONTEXT
+    asking: bool = False  # put to the running turn as a question; not sent meanwhile
 
 
 @dataclass
@@ -1265,6 +1266,7 @@ class _AgentState:
     worker: asyncio.Task | None = None
     seq: int = 0
     echoes_ids: bool = False  # this agent answers frames by id
+    asks: dict[str, asyncio.Queue[dict[str, Any]]] = field(default_factory=dict)  # by ask_id
 
     def prune(self) -> None:
         cutoff = time.time() - _SENT_TTL
@@ -1292,6 +1294,10 @@ _SENT_TTL = 120.0
 # (an agent that echoes ids: the longer wait, see awaiting_verdict).
 _VERDICT_WAIT = 10.0
 _ECHO_VERDICT_WAIT = 60.0
+# A question put to the running turn (_ask_aside): how long until the agent says
+# it is looking at it (an older one never does), and until it has answered.
+_ASK_HEARD_WAIT = 3.0
+_ASK_ANSWER_WAIT = 75.0
 # After a dropped link comes back, how long a turn written on it may still be
 # confirmed (a "thinking" with its id) before the user is told.
 _UNSURE_GRACE = 8.0
@@ -1355,6 +1361,11 @@ async def _on_agent_frame(ch: Any, st: _AgentState, payload: dict) -> None:
             if status == "agent_connected" and st.unsure:
                 _spawn_bg(_settle_unsure(st))
         return
+    if ptype == "side_answer":
+        waiting = st.asks.get(str(payload.get("ask_id") or ""))
+        if waiting is not None:
+            waiting.put_nowait(payload)
+        return
     if ptype != "error":
         return
     turn = (st.sent.pop(msg_id, None) or st.unsure.pop(msg_id, None)) if msg_id else None
@@ -1369,12 +1380,63 @@ async def _on_agent_frame(ch: Any, st: _AgentState, payload: dict) -> None:
     # event after us, skip it. Any other busy text still reaches the user.
     payload["relay_skip"] = True
     if turn.refusals == 0:
-        _spawn_bg(_notify(
-            turn.waid, "⏳ The agent is busy with another task — I'll pass this on as soon as it's free.",
-        ))
+        turn.asking = _can_ask(turn)
+        _spawn_bg(_ask_or_wait(ch, st, turn))
     turn.refusals += 1
     st.enqueue(turn)  # back at its place in line — before anything sent after it
     _ensure_sender(ch, st)
+
+
+def _can_ask(turn: _SentTurn) -> bool:
+    """Words alone can be a question about the running step; files are work."""
+    p = turn.payload
+    return bool(str(p.get("content") or "").strip()) and not turn.items and not (
+        p.get("image_paths") or p.get("file_paths") or p.get("attachment_notes"))
+
+
+async def _ask_aside(ch: Any, st: _AgentState, turn: _SentTurn) -> str:
+    """Put a waiting turn's words to the agent as a question about the step it
+    is on (its ``ask`` frame). The answer, or "" when it is to wait."""
+    ws = ch.agent_ws
+    if ws is None:
+        return ""
+    ask_id = f"wa-ask-{secrets.token_hex(8)}"
+    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    st.asks[ask_id] = inbox
+    try:
+        async with ch.send_lock:
+            await ws.send(json.dumps({
+                "type": "ask", "ask_id": ask_id, "content": str(turn.payload.get("content") or "")}))
+        got = await asyncio.wait_for(inbox.get(), _ASK_HEARD_WAIT)
+        if got.get("verdict") == "asking":
+            got = await asyncio.wait_for(inbox.get(), _ASK_ANSWER_WAIT)
+        if got.get("verdict") != "answer":
+            return ""
+        text, measured = str(got.get("text") or "").strip(), str(got.get("measured") or "").strip()
+        return f"{text}\n\n({measured})" if text and measured else text
+    except Exception as exc:  # no answer in time, or the link broke: it waits
+        log.debug("whatsapp: side question not answered: %s", exc)
+        return ""
+    finally:
+        st.asks.pop(ask_id, None)
+
+
+async def _ask_or_wait(ch: Any, st: _AgentState, turn: _SentTurn, *, tell: bool = True) -> None:
+    """A turn the busy agent refused: answered now when it only asks about the
+    step that is running, else it waits and the user is told so (*tell*)."""
+    answer = ""
+    try:
+        if turn.asking:
+            answer = await _ask_aside(ch, st, turn)
+        if answer:
+            st.queue = [t for t in st.queue if t is not turn]
+    finally:
+        turn.asking = False
+    if answer:
+        await _notify(turn.waid, answer)
+    elif tell:
+        await _notify(
+            turn.waid, "⏳ The agent is busy with another task — I'll pass this on as soon as it's free.")
 
 
 async def _settle_unsure(st: _AgentState) -> None:
@@ -1426,7 +1488,12 @@ async def _sender_worker(ch: Any, st: _AgentState) -> None:
         while st.queue:
             try:
                 await _wait_for_verdict(st)
+                if not st.queue:
+                    break  # answered beside the run meanwhile
                 turn = st.queue[0]
+                if turn.asking:  # it may be answered beside the run (_ask_or_wait)
+                    await asyncio.sleep(0.2)
+                    continue
                 if time.time() - turn.first_at > _TURN_MAX_WAIT or turn.refusals > _TURN_RETRY_LIMIT:
                     st.queue.pop(0)
                     _restore_pending(turn.waid, turn.items)
@@ -1530,8 +1597,12 @@ async def _send_turn(
                      seq=st.seq, first_at=time.time())
     if not _is_command(payload) and (st.queue or st.awaiting_verdict()
                                      or (st.worker is not None and not st.worker.done())):
+        # Behind others, it would never be refused — and so never asked.
+        turn.asking = _can_ask(turn)
         st.enqueue(turn)
         _ensure_sender(ch, st)
+        if turn.asking:
+            _spawn_bg(_ask_or_wait(ch, st, turn, tell=False))
         return True
     if not await await_agent_link(ch, _AGENT_WS_WAIT_TICKS / 10):
         _restore_pending(waid, turn.items)

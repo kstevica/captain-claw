@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any
 
+from captain_claw import run_watch
 from captain_claw.config import get_config
 from captain_claw.exceptions import GuardBlockedError, ToolNotFoundError
 from captain_claw.llm import Message, is_reasoning_backfill_placeholder, reasoning
@@ -43,6 +44,9 @@ _BACKGROUND_MAINTENANCE_LABELS = {
     "tool_proposal",
     "nervous_system_dream",
     "conversation_topics",
+    # A question about a running step, answered beside the run (run_watch): the
+    # turn's own status line stays as it is.
+    "side_ask",
     # Naming the session just left behind (/new): the user is already typing
     # into the new topic, so this must not flip the chat to busy.
     "session_title",
@@ -968,6 +972,7 @@ class AgentGuardMixin:
         gate = await _gate.decision(self)
         if gate is not None and _gate.fd_facing(interaction_label):
             gate = None  # its result goes to Flight Deck, not to the model
+        as_written = arguments  # before the gate puts real values in
         restored = 0
         if gate is not None and gate.egress(name):
             if self._has_tokens(arguments):
@@ -991,18 +996,23 @@ class AgentGuardMixin:
             return _ToolResult(success=False, error=verdict.error)
         _note = tool_audit.note(verdict.note) if verdict.note else None
         try:
-            result = await self.tools.execute(
-                name=name,
-                arguments=arguments,
-                session_id=str(session_id_override or "").strip() or self._current_session_slug(),
-                session_policy=session_policy,
-                task_policy=task_policy,
-                abort_event=abort_event,
-                runtime_base_path=getattr(self, "workspace_base_path", None),
-                approval_callback=getattr(self, "approval_callback", None),
-                file_registry=getattr(self, "_file_registry", None),
-                stream_callback=getattr(self, "_tool_stream_callback", None),
-            )
+            # A long one reports on itself and can be asked about (run_watch).
+            async with run_watch.watching(
+                self, name, as_written, getattr(self, "_tool_stream_callback", None),
+                gated=gate is not None and gate.covers(name, arguments),
+            ) as _stream:
+                result = await self.tools.execute(
+                    name=name,
+                    arguments=arguments,
+                    session_id=str(session_id_override or "").strip() or self._current_session_slug(),
+                    session_policy=session_policy,
+                    task_policy=task_policy,
+                    abort_event=abort_event,
+                    runtime_base_path=getattr(self, "workspace_base_path", None),
+                    approval_callback=getattr(self, "approval_callback", None),
+                    file_registry=getattr(self, "_file_registry", None),
+                    stream_callback=_stream,
+                )
         except ToolNotFoundError:
             # The model called a tool that does not exist (a weak model keeps
             # inventing one — `powershell` on a Linux deck — and retries it
