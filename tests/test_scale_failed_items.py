@@ -11,6 +11,7 @@ until a later tool call opens those files.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from captain_claw.agent_completion_mixin import AgentCompletionMixin
 from captain_claw.agent_scale_detection_mixin import AgentScaleDetectionMixin
 from captain_claw.agent_scale_loop_mixin import AgentScaleLoopMixin
+from captain_claw.exceptions import ToolExecutionError
 from captain_claw.tools.document_extract import XlsxExtractTool
 
 LONG_NAME = "2025 Group per company - consolidated revenues assets ebitda- ukupna lista.xlsx"
@@ -140,6 +142,29 @@ async def test_a_later_success_clears_the_failure(workspace):
     loop._scale_progress["done_items"].discard("b.xlsx")
     await loop._run_scale_micro_loop(task_description="t", output_file="out.md", turn_usage={})
     assert loop._scale_progress["failed_items"] == {}
+
+
+async def test_an_item_whose_reading_was_stopped_is_not_a_failed_one(workspace):
+    """Stop ends the read that is running: the item is left undone, not
+    reported as one that can't be read."""
+    loop = _Loop(workspace)
+    loop.cancel_event = asyncio.Event()
+    run_tool = loop._execute_tool_with_guard
+
+    async def stopped_at_b(*, name, arguments, **kw):
+        if arguments.get("path") == "b.xlsx":
+            assert kw["abort_event"] is loop.cancel_event
+            loop.cancel_event.set()
+            raise ToolExecutionError(name, "Execution aborted")
+        return await run_tool(name=name, arguments=arguments, **kw)
+
+    loop._execute_tool_with_guard = stopped_at_b
+    _arm(loop, ["a.pdf", "b.xlsx", "c.xlsx"])
+    res = await loop._run_scale_micro_loop(task_description="t", output_file="out.md", turn_usage={})
+    assert res["cancelled"] and res["failed"] == 0 and res["processed"] == 1
+    assert loop._scale_progress["failed_items"] == {}
+    assert "b.xlsx" not in loop._scale_progress["done_items"]
+    assert not loop.cancel_event.is_set()
 
 
 # ── helpers ──────────────────────────────────────────────────────────

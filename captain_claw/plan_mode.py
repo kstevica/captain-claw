@@ -547,6 +547,7 @@ class PlanExecutor:
         # remainder of the run.
         self._cancel_event = cancel_event
         self._cancel_observed = False
+        self._graph_run: asyncio.Task[Any] | None = None
 
     async def _watch_cancel(self, ev: asyncio.Event) -> None:
         """Sticky observer for the agent cancel_event.
@@ -557,12 +558,36 @@ class PlanExecutor:
         already have consumed the signal. Awaiting ``ev.wait()`` returns once
         the event has *ever* been set, so the watcher latches the observation
         into ``self._cancel_observed`` for the rest of the run.
+
+        The steps are run by agents of their own, which this event doesn't
+        reach: the graph run is cancelled, and with it the steps at work.
         """
         try:
             await ev.wait()
             self._cancel_observed = True
+            if self._graph_run is not None:
+                self._graph_run.cancel()
         except asyncio.CancelledError:
             pass
+
+    async def _execute_graph(self) -> Any:
+        """One run of the plan's graph; None when Stop ended it."""
+        # skip_synthesize: plan-mode owns its own verification +
+        # per-step result rendering, so the orchestrator's final
+        # synthesis pass is redundant work that makes the chat sit
+        # at "Orchestrator: synthesizing results..." after the plan
+        # card already says VERIFIED.
+        run = self._graph_run = asyncio.ensure_future(
+            self._orchestrator.execute(skip_synthesize=True))
+        try:
+            return await run
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if self._cancel_observed and not (task and task.cancelling()):
+                return None
+            raise  # this executor itself was cancelled
+        finally:
+            self._graph_run = None
 
     async def run(self) -> PlanExecutionResult:
         graph: TaskGraph | None = getattr(self._orchestrator, "_graph", None)
@@ -673,12 +698,7 @@ class PlanExecutor:
                 return self._cancelled_result(graph, revisions, last_output)
 
             try:
-                # skip_synthesize: plan-mode owns its own verification +
-                # per-step result rendering, so the orchestrator's final
-                # synthesis pass is redundant work that makes the chat sit
-                # at "Orchestrator: synthesizing results..." after the plan
-                # card already says VERIFIED.
-                output = await self._orchestrator.execute(skip_synthesize=True)
+                output = await self._execute_graph()
             except Exception as e:
                 log.error("Plan execution raised", error=str(e),
                           error_type=type(e).__name__)

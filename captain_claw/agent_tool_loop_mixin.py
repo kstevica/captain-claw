@@ -67,6 +67,9 @@ def scale_write_hint_due(progress: dict | None, tool_name: str, arguments: Any) 
     return not same_item(str(progress.get("_last_target") or ""), extract_target(tool_name, arguments))
 
 
+# The answer to a tool call of a reply whose turn was stopped meanwhile.
+_NOT_RUN_STOPPED = "Not run: the turn was stopped before this call."
+
 # Files that draw a page or a picture: an agent that sees images is told
 # (once a turn) to look at what it wrote before calling it done.
 _VISUAL_FILE_EXTS = (".html", ".htm", ".svg", ".css", ".jsx", ".tsx", ".vue", ".svelte")
@@ -1403,6 +1406,18 @@ class AgentToolLoopMixin:
         _URL_TOOLS = set(URL_TOOLS)
 
         for tc in tool_calls:
+            # Stopped (the person pressed Stop during an earlier call of this
+            # reply, or while the model wrote it): the rest doesn't run. Each
+            # call still gets its answer, which the history needs.
+            if abort_event is not None and abort_event.is_set():
+                self._add_session_message(
+                    role="tool", content=_NOT_RUN_STOPPED, tool_call_id=tc.id, tool_name=tc.name,
+                    tool_arguments=tc.arguments if isinstance(tc.arguments, dict) else None,
+                )
+                results.append({"tool_call_id": tc.id, "tool_name": tc.name,
+                                "success": False, "error": _NOT_RUN_STOPPED})
+                continue
+
             # Status reflects the phase START — the UI's "Using X..." must
             # appear while the tool runs, not after it returns its output.
             self._set_runtime_status(f"Using {tc.name}...")

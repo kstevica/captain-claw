@@ -176,17 +176,11 @@ async def test_complete_auth_error_raises_with_hint(monkeypatch):
 
 
 # ── streaming with a mocked subprocess ───────────────────────────────────
-class _FakeStdout:
-    def __init__(self, lines):
-        self._lines = [l.encode() for l in lines]
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        if not self._lines:
-            raise StopAsyncIteration
-        return self._lines.pop(0)
+def _stdout_of(lines):
+    stream = asyncio.StreamReader()
+    stream.feed_data("".join(lines).encode())
+    stream.feed_eof()
+    return stream
 
 
 class _FakeStdin:
@@ -203,7 +197,7 @@ class _FakeStdin:
 class _FakeProc:
     def __init__(self, lines):
         self.stdin = _FakeStdin()
-        self.stdout = _FakeStdout(lines)
+        self.stdout = _stdout_of(lines)
         self.returncode = 0
 
     async def wait(self):

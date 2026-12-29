@@ -390,6 +390,7 @@ class AgentReasoningMixin:
                     name="web_fetch",
                     arguments=args,
                     interaction_label=f"source_report_prefetch_{idx}",
+                    abort_event=getattr(self, "cancel_event", None),
                     turn_usage=turn_usage,
                 )
                 output = (result.content or "") if result.success else f"Error: {result.error}"

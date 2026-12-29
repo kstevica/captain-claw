@@ -234,7 +234,7 @@ async def handle_command(server: WebServer, ws: web.WebSocketResponse, raw: str)
         elif cmd in ("/stop", "/cancel"):
             if hasattr(server.agent, "cancel_event"):
                 server.agent.cancel_event.set()
-                result = "Stop signal sent. The agent will stop after the current step completes."
+                result = "Stop signal sent. A tool that is running is stopped now; an answer being written is finished first."
             else:
                 result = "No active processing to stop."
 
