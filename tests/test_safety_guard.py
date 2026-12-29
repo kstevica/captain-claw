@@ -126,6 +126,35 @@ def test_a_value_that_may_be_a_secret_is_still_masked(line):
     assert len(sg.find_secrets(line)) == 1
 
 
+@pytest.mark.parametrize("line", [
+    'token = "<TOKEN>"', 'api_key="<together_api_key>"', 'api_key="<OpenAI_API_KEY>"', 'secret: "<32-char-key>"',
+    'password="<lozinka_računa>"', 'token="ghp_<token>"', 'token="\\<api-token\\>"', r'token="\\<api-token\\>"', "API_KEY=<API_KEY>",
+    "DB_PASSWORD=<db-password>", 'password = "<my own key>"', "API_KEY=<my own key>",
+    "https://<user>:<password>@db.example/x", "https://bot:<pw>@db.example/x",
+    # cut short, or a heredoc
+    'token="<TOKEN"', "API_KEY=<API_TOK", 'token: "<api-token"', "PRIVATE_KEY=<<EOF_KEY", "PRIVATE_KEY=<<-PEM_END",
+    # filled in by a template
+    'password="<%= pw %>"', 'password="<%=pw%>"', 'password="<?=$cfg->pw?>"', 'token="<{tag}>"',
+    # HTML and JSX, in a string or between two
+    '{token:"<b>Expired</b>"}', 'password:"Wrong<br/>again"', '"<label title="password:"></label></div>"', 'token:"<!--more-->"',
+    # a language model's own tokens, a regex
+    'image_token = "<|image_pad|>"', 'mask_token="<mask_2>"', 'prefix_token="▁<PRE>"', 'eos_token="<sos/eos>"',
+    'OPEN_TOKEN = "<0x00>"', 'sep_token="<::::>"', 'eop_token = "</phrase>"', 'token_re = "(?<=ab)c+"',
+])
+def test_angle_brackets_round_a_name_are_a_placeholder(line):
+    assert sg.find_secrets(line) == []
+
+
+@pytest.mark.parametrize("line", [
+    'password = "q8<Zr7xkP"', 'password = "<q8Zr7xkP"', 'password = "q8Zr7xkP<"', 'password = "<q8Zr7xkP>"',
+    'password = "q8>Zr<7xkP"', 'password = "q8<Z+r7>xkP"', 'password = "q8Zr<<7xkP"', 'password = "</q8Zr7xkP"',
+    'token = "q8Zr<7xkP"', "DB_PASSWORD=q8<Zr7xkP", "DB_PASSWORD=<<q8Zr7xkP", "https://bot:q8<Zr7xkP@db.example/x",
+])
+def test_other_angle_brackets_are_part_of_the_value(line):
+    masked, found = sg.mask_secrets(line)
+    assert len(found) == 1 and "7xkP" not in masked
+
+
 def test_each_secret_is_reported_on_its_own_line():
     text = "".join(f'# {i}\nitem_{i}_token = "q8Zr7xkP{i}"\n' for i in range(50))
     assert sg.mask_secrets(text)[1] == [("token", 2 * i + 2) for i in range(50)]
@@ -142,7 +171,8 @@ PIECES = (
     "-----BEGIN ", "PRIVATE KEY ", "sk-" + "a1b2c3d4" * 3 + "\n", "curl ", "curl--data.", "wget -d ", "send ", "rm -r ", "r", "|", "$", "<p>",
 )
 STARTS = ("", "my_token", "my_token: a", "-----BEGIN ", "rm -", "curl -d $")
-VALUES = ('password="', 'token=",')   # the pieces make one long value, closed at the end
+VALUES = ('password="', 'token=",', 'password="<')   # the pieces make one long value, closed at the end
+VALUE_PIECES = ("<", "<a", "<ab-", "<a1.", "</a", "<%", "<|a", "<{", "<{a}", "<!", "(?", "<:::", "<0x0", "<a\\", "\\", "1a", "ab-")
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs an interval timer")
@@ -154,7 +184,7 @@ def test_long_text_is_checked_in_a_moment(check, start):
 
     before = signal.signal(signal.SIGALRM, stop)
     try:
-        for piece in PIECES:
+        for piece in PIECES + (VALUE_PIECES if start in VALUES else ()):
             text = start + piece * (LONG // len(piece)) + ('"' if start in VALUES else "")
             signal.setitimer(signal.ITIMER_REAL, 3)   # takes well under 0.3 s
             try:

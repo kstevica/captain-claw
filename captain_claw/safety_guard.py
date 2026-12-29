@@ -96,8 +96,20 @@ _COMMON_WORDS = frozenset(
     "changeit apikey api_key key value string secrets credentials".split())
 _PLACEHOLDER_RE = re.compile(
     r"(?i)your|example|sample|changeme|change_me|xxx|placeholder|dummy|fake|redacted|masked|replace|insert"
-    r"|todo|test123|secret123|password123|<|\$\{|\{\{|\*\*\*|os\.environ|getenv|process\.env|none|null"
+    r"|todo|test123|secret123|password123|\$\{|\{\{|\*\*\*|os\.environ|getenv|process\.env|none|null"
     r"|^(?:true|false|str|string|int|bool|required|optional)$")
+# <TOKEN>, <api-key>, a tag or a template: a pair of angle brackets round a name.
+# No part reads past the next "<", so the time stays linear.
+_BRACKET_WORD = r"(?:\d{0,4}+[^\W\d_]++\d{0,2}+|\d{1,4}+)"
+_BRACKETED_RE = re.compile(
+    rf"<(?!.>){_BRACKET_WORD}(?:[_.:/|@-]++{_BRACKET_WORD})*+[/\\]*+>"    # <TOKEN>, <mask_2>, <32-char-key>, <br/>
+    r"|</[^\W\d_][\w.:-]*+/?>"                                            # </b>
+    r"|<([%?|#])[^<]*?\1>|</?\{[^<>{}]*+\}>"                              # <%=pw%>, <?=$pw?>, <|endoftext|>, <{tag}>
+    r"|<!(?:--|\[)|\(\?P?<"                                               # <!--…, <![CDATA[, a regex's (?<name>…)
+    r"|<(?:0x[0-9A-Fa-f]++|[^\w<>]{3,}+)>")                               # <0x0A>, <::::>
+# What comes after the "<" of a placeholder that was cut (<TOKEN) or after a
+# heredoc's "<<" (<<EOF_KEY) is judged without it.
+_OPENED_RE = re.compile(r"<(?:<[-~]?)?(?!/)")
 # The value isn't here: {token}, {env:API_TOKEN}, $API_TOKEN, ⟦PERSON_1⟧ (a data
 # room's stand-in for a name), sk-... and abcd…1234 (cut so that little is left).
 _NOT_HERE_RE = re.compile(
@@ -117,16 +129,19 @@ def _snake(name: str) -> str:
 
 
 def _placeholder(value: str) -> bool:
-    return bool(_PLACEHOLDER_RE.search(value)) or len(set(value)) <= 2
+    return bool(_PLACEHOLDER_RE.search(value) or _BRACKETED_RE.search(value)) or len(set(value)) <= 2
 
 
 def _not_a_secret_value(value: str) -> bool:
     """A literal that names something rather than being a credential: a common
     word, an env var's name, a path or a file name, a value filled in later."""
     v = value.strip()
+    if _placeholder(v):
+        return True
+    if opened := _OPENED_RE.match(v):
+        v = v[opened.end():]
     return (
-        _placeholder(v)
-        or v.lower() in _COMMON_WORDS
+        v.lower() in _COMMON_WORDS
         or bool(re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", v))                      # OPENAI_API_KEY
         or v.startswith(("/", "./", "../", "~/", "http://", "https://"))
         or bool(re.match(r"[A-Za-z]:[\\/]", v))                              # C:\work
