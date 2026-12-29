@@ -752,17 +752,22 @@ def changed_event_ids(steps: Iterable[ToolStep]) -> frozenset[str]:
     return frozenset(ids)
 
 
-# What makes a reply, a request or a line about the calendar.
+# What makes a reply, a request or a line about the calendar. The Croatian
+# "termin" (appointment/slot) is bound to its real case endings so it no
+# longer swallows English "terminal" / "terminate" / "terminology" — a bare
+# ``termin\w*`` matched "TERMINAL" in a filename like ``TERMINAL_LAUNCH.md`` and
+# made a plain doc edit read as a calendar claim.
+_TERMIN = r"termin(?:sk\w+|ima|om|a|u|e|i)?"
 _CALENDAR_WORDS_RE = re.compile(
     r"(?i)\b(?:calendars?|events?|meetings?|invites?|invitations?|attendees?|guests?|appointments?"
-    r"|bookings?|reschedul\w*|kalendar\w*|doga[đd]aj\w*|sastan\w*|termin\w*|pozivnic\w*"
+    rf"|bookings?|reschedul\w*|kalendar\w*|doga[đd]aj\w*|sastan\w*|{_TERMIN}|pozivnic\w*"
     r"|sudionik\w*)\b"
 )
 # Words that name the calendar or an event outright: with another action
 # this turn (a draft, a file, a hand-off), only these make a claim.
 _CALENDAR_NAMED_RE = re.compile(
     r"(?i)\b(?:calendars?|events?|meetings?|appointments?|kalendar\w*|doga[đd]aj\w*|sastan\w*"
-    r"|termin\w*)\b"
+    rf"|{_TERMIN})\b"
 )
 # "Events" that are data, not the calendar: tracking scans, log lines, rows
 # ("three in_transit snapshot events", "added the scans to the events
@@ -1358,7 +1363,7 @@ _LOOKUP_TARGET_RE = re.compile(
     r"|conversation|pipeline|listing|tickets?|repo|memory|acceptance|slots?|availability|schedule"
     r"|deck|context"
     # Croatian stems
-    r"|mejl\w*|poruk\w*|nit[iu]?|po[šs]t\w*|kalendar\w*|termin\w*|doga[đd]aj\w*|sastan\w*"
+    rf"|mejl\w*|poruk\w*|nit[iu]?|po[šs]t\w*|kalendar\w*|{_TERMIN}|doga[đd]aj\w*|sastan\w*"
     r"|pozivnic\w*|dokument\w*|datotek\w*|fajl\w*|mapu|tablic\w*|stranic\w*|izvor\w*|bilje[šs]k\w*"
     r"|nacrt\w*|poslan\w*|baz[aeiu]|povijest\w*|razgovor\w*|odgovor\w*|inbox\w*|draft\w*|thread\w*"
     r"|sandu[čc]\w*)\b"

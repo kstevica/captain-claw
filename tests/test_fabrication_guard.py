@@ -1600,6 +1600,27 @@ def test_a_bare_headline_needs_the_calendar_in_its_line_or_context() -> None:
     assert fg.claims_calendar_change("I've added it to your calendar.") is True
 
 
+def test_a_filename_with_terminal_is_not_a_calendar_claim() -> None:
+    # "termin" (Croatian for appointment) must not swallow English "terminal":
+    # an inline filename like `TERMINAL_LAUNCH.md` once made a plain doc edit
+    # read as a calendar claim (regression).
+    reply = (
+        "I added the primary-source citations to the Sources section of "
+        "`docs/TERMINAL_LAUNCH.md` — each annotated with what it backs."
+    )
+    assert fg.claims_calendar_change(reply, "update the strata doc") is False
+    assert fg.claims_calendar_change(
+        reply, "update the strata doc", recent_calendar=True) is False
+    # English words that merely contain "termin" are not calendar words.
+    for word in ("terminal", "terminate the run", "terminology", "terminus"):
+        assert not fg._CALENDAR_WORDS_RE.search(word), word
+    # but the real Croatian "termin" and its cases still count.
+    for word in ("termin", "termina", "terminu", "termini", "terminom",
+                 "terminima", "terminski"):
+        assert fg._CALENDAR_WORDS_RE.search(word), word
+    assert fg.claims_calendar_change("Termin je upisan u kalendar za 15:00.") is True
+
+
 @pytest.mark.parametrize("steps, expected", [
     ([], False),
     ([_CAL_CREATED], True),
