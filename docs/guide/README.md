@@ -32,6 +32,7 @@ Video guides: **[the complete Captain guide](https://www.youtube.com/watch?v=Veh
 - **[docs/glasses-hud.md](../glasses-hud.md)** — the Flight Deck HUD for Meta Ray-Ban Display smart glasses (`/hud`)
 - **[firmware/device/README.md](../../firmware/device/README.md)** — the voice clients: setup, buttons, build and flash, over-the-air updates
 - **[release-notes/](../../release-notes/)** — full notes for every release, with upgrade steps
+- **[README_COMPREHENSIVE.md](../../README_COMPREHENSIVE.md)** — the comprehensive README: every feature and recent release in one page
 - **[README_DETAILED.md](../../README_DETAILED.md)** — the older extended README, feature by feature
 - **[.claude/skills/flow-builder/SKILL.md](../../.claude/skills/flow-builder/SKILL.md)** — a portable flow-builder skill for AI coding assistants
 - **[captain-claw.com/docs](https://captain-claw.com/docs)** — the same documentation as a website
