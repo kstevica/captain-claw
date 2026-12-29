@@ -74,6 +74,58 @@ def test_a_secret_is_found_whatever_its_name_is_joined_to(line, kind):
     assert "q8Zr7xkP" not in masked and [k for k, _ in found] == [kind]
 
 
+@pytest.mark.parametrize("line,kind", [
+    ('password = "q8Zr7xkP"', "password"),
+    ('api_key="q8Zr7xkP"', "API key"),
+    ('"token": "q8Zr7xkP"', "token"),
+    ('secret: "q8Zr7xkP"', "secret"),
+    ("Password: str = 'q8Zr7xkP'", "password"),
+    ('login --password="q8Zr7xkP"', "password"),
+    ('{"apiKey":"q8Zr7xkP","model":"x"}', "API key"),
+    ('tokenSecret = "q8Zr7xkP"', "token"),
+    ('tokenizer_api_key = "q8Zr7xkP"', "token"),
+    ("PASSWORD=q8Zr7xkP", "password"),
+    ("TOKEN=q8Zr7xkPw", "token"),
+    ("export API_KEY='q8Zr7xkP'", "API key"),
+    ("SECRET=q8Zr7xkP", "secret"),
+])
+def test_a_secret_is_found_by_the_name_of_its_field(line, kind):
+    masked, found = sg.mask_secrets(line)
+    assert "q8Zr7xkP" not in masked and [k for k, _ in found] == [kind]
+
+
+@pytest.mark.parametrize("line", [
+    # the name says it holds something else
+    'token_type = "Q8-Bearer"', 'tokenType="AT-KEYWORD-2"', '"token-type": "Q8-Bearer"', 'TOKEN_PREFIX = "ab12_"',
+    'secret_ref="sec_0123456789abcdef"', '"tokenizer": "acme/bert-base-2"', 'tokenizer_class = "Llama3TokenizerFast"',
+    'TOKENIZERS_PARALLELISM=q8Zr7xkP', '"secretary": "J.Doe-Smith2"', 'apiKeySource: "vault2"', 'token_pattern=r"\\b\\w+\\b"',
+    # the value is somewhere else, or cut
+    'token="{token}"', "raise ValueError(f\"invalid token: '{token}'\")", '"apiKey": "{env:MODEL_TOKEN}"',
+    '"api_key": "$MODEL_KEY"', '{"token": "⟦PERSON_1⟧", "count": 3}', 'api_key="sk-..."', 'api_key: "abk_…1234"',
+    "PWD=C:\\work\\repo1",
+    # the value is a name for what goes there
+    'secret="my-secret"', 'password: "db_password"', '"token": "azure_ad_token"', 'api_key="my-fake-api-key"',
+    'SECRETS = "secrets"', '"token-check-2025-02-19": "token-check-2025-02-19"', 'PRIVATE_KEY_USE: "privateKeyUse"',
+    # a token or a key that is only a word
+    'token = "string"', '{token: "comment", foreground: "8a8a8a"}', '{"token": "Running", "logprob": -0.1}',
+    'api_key="ollama"', 'api_key="lm-studio"', 'token_style = "all_zeros"', 'Token: "#f8f8f2"', '"api_key": "@system"',
+    # the text between two strings
+    'console.log("Decoded token:",e),console.log("Decoded key:",e.key)',
+])
+def test_a_field_that_holds_no_secret_is_left_alone(line):
+    assert sg.find_secrets(line) == []
+
+
+@pytest.mark.parametrize("line", [
+    'password = "swordfish"', 'secret = "swordfish"', 'password: "correct-horse-battery"',   # chosen by a person
+    'token = "correct-horse-battery"', 'password = "correct-monkey-battery"',
+    'api_key = "q8zr7xkp"', 'token = "qhzrwxkpvmtbncdjs"', 'token = "q8Zr7xkPw2Lm4Nv..."',   # most of it is there
+    'password = "+q8.Zr7(xkP"', 'password = "{q8Zr-7xkP}"', 'password = "$q8Zr7xkP"', 'password = "#q8Zr7x"',
+])
+def test_a_value_that_may_be_a_secret_is_still_masked(line):
+    assert len(sg.find_secrets(line)) == 1
+
+
 def test_each_secret_is_reported_on_its_own_line():
     text = "".join(f'# {i}\nitem_{i}_token = "q8Zr7xkP{i}"\n' for i in range(50))
     assert sg.mask_secrets(text)[1] == [("token", 2 * i + 2) for i in range(50)]
@@ -85,15 +137,17 @@ def test_each_secret_is_reported_on_its_own_line():
 LONG = 200_000   # what one fetched page may bring
 PIECES = (
     "a", "A", "_", "-", " ", "\n", ":", "=", '"', "a b ", "a: b ", "a.b", "key-", "token", "token-", "token_", "TOKEN", "TOKEN_",
+    "tokeni", "secretar", "key", 'token="q8Zr7xkP"\n', "TOKEN=q8Zr7xkPw2\n", "a-token_", ".a", "aB",
     "my_token: a ", "my_token = ", 'my_token="q8Zr7xkP ', 'my_token="q8Zr7xkP"\n', "A_TOKEN=q8Zr7xkPw2\n", "://", "a.a://b:",
     "-----BEGIN ", "PRIVATE KEY ", "sk-" + "a1b2c3d4" * 3 + "\n", "curl ", "curl--data.", "wget -d ", "send ", "rm -r ", "r", "|", "$", "<p>",
 )
 STARTS = ("", "my_token", "my_token: a", "-----BEGIN ", "rm -", "curl -d $")
+VALUES = ('password="', 'token=",')   # the pieces make one long value, closed at the end
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs an interval timer")
-@pytest.mark.parametrize("start", STARTS)
-@pytest.mark.parametrize("check", [sg.mask_secrets, sg.untrusted_instructions])
+@pytest.mark.parametrize("check,start", [
+    *((sg.mask_secrets, s) for s in STARTS + VALUES), *((sg.untrusted_instructions, s) for s in STARTS)])
 def test_long_text_is_checked_in_a_moment(check, start):
     def stop(*_):
         raise TimeoutError
@@ -101,7 +155,7 @@ def test_long_text_is_checked_in_a_moment(check, start):
     before = signal.signal(signal.SIGALRM, stop)
     try:
         for piece in PIECES:
-            text = start + piece * (LONG // len(piece))
+            text = start + piece * (LONG // len(piece)) + ('"' if start in VALUES else "")
             signal.setitimer(signal.ITIMER_REAL, 3)   # takes well under 0.3 s
             try:
                 check(text)
