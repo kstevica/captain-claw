@@ -207,6 +207,46 @@ def _path_belongs_to_session(physical: str, session_id: str) -> bool:
     return False
 
 
+def _resolve_request_path(raw: str) -> Path | None:
+    """The real path a request's ``path`` names; None when it can't name a file.
+
+    A relative path (``saved/tmp/<session>/pic.png``, as agents write them in
+    their replies) is read against the workspace root, never the folder the
+    process was started in. ``..`` and symlinks are followed here, once: check
+    and serve the returned path, not *raw*."""
+    from captain_claw.config import get_config
+    try:
+        return (get_config().resolved_workspace_path() / raw).resolve()
+    except (OSError, RuntimeError, ValueError):   # a symlink loop, a NUL byte
+        return None
+
+
+async def _requested_file(
+    server: WebServer, request: web.Request, raw: str,
+) -> Path | web.Response:
+    """The path to read or write for a request's ``path`` (*raw*), or the 403
+    to answer with: a public visitor gets only their own session's files,
+    anyone else what is under saved/, output/ or workflows/ or registered."""
+    from captain_claw.web.public_auth import get_request_session_id
+
+    p = _resolve_request_path(raw)
+    is_public, pub_session_id = get_request_session_id(request)
+    if is_public and (
+        p is None or not pub_session_id or not _path_belongs_to_session(str(p), pub_session_id)
+    ):
+        return web.json_response({"error": "Access denied"}, status=403)
+
+    if p is not None and _is_allowed_path(str(p)):
+        return p
+    # A registered file is reached by the absolute path it is listed under: *raw*
+    # is looked up, never *p*, or a symlink in saved/ could lead outside.
+    if p is not None and Path(raw).is_absolute() and raw in {
+        f["physical"] for f in await _collect_files(server)
+    }:
+        return p
+    return web.json_response({"error": "File not in registry"}, status=403)
+
+
 async def _collect_files(server: WebServer) -> list[dict[str, Any]]:
     """Merge files from in-memory registries and persisted SQLite table."""
     seen: dict[str, dict[str, Any]] = {}  # physical_path → entry
@@ -463,20 +503,9 @@ async def get_file_content(server: WebServer, request: web.Request) -> web.Respo
     if not physical:
         return web.json_response({"error": "Missing 'path' parameter"}, status=400)
 
-    # Public users can only access files from their own session.
-    from captain_claw.web.public_auth import get_request_session_id
-    is_public, pub_session_id = get_request_session_id(request)
-    if is_public:
-        if not pub_session_id or not _path_belongs_to_session(physical, pub_session_id):
-            return web.json_response({"error": "Access denied"}, status=403)
-
-    # Security: verify path is in registry OR under workspace saved/output dirs.
-    if not _is_allowed_path(physical):
-        known_physicals = {f["physical"] for f in await _collect_files(server)}
-        if physical not in known_physicals:
-            return web.json_response({"error": "File not in registry"}, status=403)
-
-    p = Path(physical)
+    p = await _requested_file(server, request, physical)
+    if isinstance(p, web.Response):
+        return p
     if not p.is_file():
         return web.json_response({"error": "File not found on disk"}, status=404)
 
@@ -533,25 +562,15 @@ async def save_file_content(server: WebServer, request: web.Request) -> web.Resp
     if not isinstance(content, str):
         return web.json_response({"error": "'content' must be a string"}, status=400)
 
-    # Public users can only write files from their own session.
-    from captain_claw.web.public_auth import get_request_session_id
-    is_public, pub_session_id = get_request_session_id(request)
-    if is_public:
-        if not pub_session_id or not _path_belongs_to_session(physical, pub_session_id):
-            return web.json_response({"error": "Access denied"}, status=403)
-
-    # Security: same gate as reads — registry OR workspace saved/output dirs.
-    if not _is_allowed_path(physical):
-        known_physicals = {f["physical"] for f in await _collect_files(server)}
-        if physical not in known_physicals:
-            return web.json_response({"error": "File not in registry"}, status=403)
+    p = await _requested_file(server, request, physical)
+    if isinstance(p, web.Response):
+        return p
 
     if len(content.encode("utf-8")) > _MAX_TEXT_PREVIEW_BYTES:
         return web.json_response(
             {"error": "Content too large to save (>2 MB)"}, status=413,
         )
 
-    p = Path(physical)
     if not p.is_file():
         # Editing only — refuse to create arbitrary new files via this route.
         return web.json_response({"error": "File not found on disk"}, status=404)
@@ -581,20 +600,9 @@ async def download_file(server: WebServer, request: web.Request) -> web.Response
     if not physical:
         return web.json_response({"error": "Missing 'path' parameter"}, status=400)
 
-    # Public users can only download files from their own session.
-    from captain_claw.web.public_auth import get_request_session_id
-    is_public, pub_session_id = get_request_session_id(request)
-    if is_public:
-        if not pub_session_id or not _path_belongs_to_session(physical, pub_session_id):
-            return web.json_response({"error": "Access denied"}, status=403)
-
-    # Security: verify path is in registry OR under workspace saved/output dirs.
-    if not _is_allowed_path(physical):
-        known_physicals = {f["physical"] for f in await _collect_files(server)}
-        if physical not in known_physicals:
-            return web.json_response({"error": "File not in registry"}, status=403)
-
-    p = Path(physical)
+    p = await _requested_file(server, request, physical)
+    if isinstance(p, web.Response):
+        return p
     if not p.is_file():
         return web.json_response({"error": "File not found on disk"}, status=404)
 
@@ -697,19 +705,9 @@ async def view_file(server: WebServer, request: web.Request) -> web.Response:
     if not physical:
         return web.json_response({"error": "Missing 'path' parameter"}, status=400)
 
-    # Public users can only view files from their own session.
-    from captain_claw.web.public_auth import get_request_session_id
-    is_public, pub_session_id = get_request_session_id(request)
-    if is_public:
-        if not pub_session_id or not _path_belongs_to_session(physical, pub_session_id):
-            return web.json_response({"error": "Access denied"}, status=403)
-
-    if not _is_allowed_path(physical):
-        known_physicals = {f["physical"] for f in await _collect_files(server)}
-        if physical not in known_physicals:
-            return web.json_response({"error": "File not in registry"}, status=403)
-
-    p = Path(physical)
+    p = await _requested_file(server, request, physical)
+    if isinstance(p, web.Response):
+        return p
     if not p.is_file():
         return web.json_response({"error": "File not found on disk"}, status=404)
 
@@ -743,12 +741,9 @@ async def serve_media(server: WebServer, request: web.Request) -> web.Response:
     saved_root = (workspace / "saved").resolve()
     output_root = (workspace / "output").resolve()
 
-    # Support both absolute and relative paths (relative to workspace root).
-    raw = Path(raw_path)
-    if raw.is_absolute():
-        p = raw.resolve()
-    else:
-        p = (workspace / raw).resolve()
+    p = _resolve_request_path(raw_path)
+    if p is None:
+        return web.json_response({"error": "File not found on disk"}, status=404)
 
     # Public users can only access media from their own session.
     from captain_claw.web.public_auth import get_request_session_id
