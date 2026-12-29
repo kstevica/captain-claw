@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from captain_claw.config import get_config
-from captain_claw.exceptions import GuardBlockedError
+from captain_claw.exceptions import GuardBlockedError, ToolNotFoundError
 from captain_claw.llm import Message, is_reasoning_backfill_placeholder, reasoning
 from captain_claw.logging import get_logger
 
@@ -1002,6 +1002,32 @@ class AgentGuardMixin:
                 approval_callback=getattr(self, "approval_callback", None),
                 file_registry=getattr(self, "_file_registry", None),
                 stream_callback=getattr(self, "_tool_stream_callback", None),
+            )
+        except ToolNotFoundError:
+            # The model called a tool that does not exist (a weak model keeps
+            # inventing one — `powershell` on a Linux deck — and retries it
+            # when the bare "Tool not found" doesn't say it never will appear).
+            # The registry already recorded this as blocked; answer with the
+            # closest real tools and, once the name repeats, a firm stop.
+            from captain_claw import loop_guards
+            from captain_claw.tools.registry import ToolResult as _UnknownResult
+
+            seen = getattr(self, "_unknown_tool_seen", None)
+            if seen is None:
+                seen = {}
+                self._unknown_tool_seen = seen
+            seen[name] = seen.get(name, 0) + 1
+            try:
+                available = self.tools.list_tools(
+                    session_id=str(session_id_override or "").strip() or self._current_session_slug(),
+                    session_policy=session_policy,
+                    task_policy=task_policy,
+                )
+            except Exception:  # noqa: BLE001 - the hint is best-effort
+                available = []
+            return _UnknownResult(
+                success=False,
+                error=loop_guards.unknown_tool_message(name, available, seen[name]),
             )
         finally:
             if _note is not None:

@@ -25,6 +25,7 @@ The rules here keep the loops caught and let the work through:
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import shlex
@@ -335,3 +336,33 @@ def forget_mac_looks_after_act(counts: dict[str, int], action: str) -> None:
     for key in [k for k in counts if k.lower().startswith("mac|")]:
         counts.pop(key, None)
 
+
+
+def unknown_tool_message(name: str, available: Iterable[str], seen: int) -> str:
+    """What to answer when the model calls a tool that does not exist.
+
+    A weak model invents a tool it expects to be there (``powershell`` on a
+    Linux deck, because the person runs things on Windows) and the bare
+    ``Tool not found: <name>`` the registry raises doesn't tell it the tool
+    will never appear, so it calls the same made-up name again the next turn.
+    This names the closest real tools instead — and, once the model has
+    repeated the invented name (*seen* ≥ 2), says plainly that it is not a
+    real tool and to stop, since a soft note alone didn't land.
+    """
+    near = difflib.get_close_matches(name, sorted(set(available)), n=3, cutoff=0.6)
+    near_list = ", ".join(f"`{n}`" for n in near)
+    if seen >= 2:
+        use = f"use {near_list}" if near else "use one of the tools you already have"
+        return (
+            f"STOP — `{name}` is not a real tool and will not appear, however many times "
+            f"you call it. Do not call `{name}` again: {use}, or answer with what you "
+            "already have."
+        )
+    if near:
+        tail = f"the closest tools here are {near_list}"
+    else:
+        tail = "call `search_tools` to find one, or use the tools you already have"
+    return (
+        f"No tool named `{name}` exists in this session — {tail}. "
+        f"Don't call `{name}` again unless `search_tools` turns it up."
+    )
