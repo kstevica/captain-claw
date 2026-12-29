@@ -8383,8 +8383,9 @@ Set at the computer; Flight Deck can stop an agent there and turn away mode off,
 | **Agents can pass files** | **Agents can pass files to and from this PC** | on; `~/Downloads/Captain` or `Downloads\Captain`, 8 MB a file |
 | **Pointer speed** | — | Normal |
 
-- **First use of an app:** **Never**, **Only now** or **Always**, answered at the computer. **Only now** ends with the task, or after ten quiet minutes.
-- **A step that can't be taken back** (send, delete, pay, install) asks each time: **Don't** or **Allow this once**.
+- **First use of an app:** **Never**, **Only now**, **For 30 min** or **Always**. **Only now** ends with the task, or after ten quiet minutes.
+- **A step that can't be taken back** (send, delete, pay, install) asks first: **Don't**, **Allow this once**, **Allow for the next 30 min** or **Always allow**. The two longer answers cover that agent, in that app (in a browser, on that site), for the same reason; for a copy of a file, the other files in the same folder. The question says which. They aren't offered in apps that run commands or for files that run when opened.
+- **Taking an answer back:** **Forget**, beside each answer in the app's settings. The 30 minutes also end when you stop the agent.
 - **Never worked:** password managers, the system's settings, sign-in and administrator prompts, Captain's own windows, Flight Deck's pages. Password fields aren't typed into, and a locked computer isn't worked.
 - **Only the owner's own agents**, in the owner's own turns. Not a shared agent's members, public visitors or Team up helpers.
 - **Stop:** **Esc** twice, **Stop** on the window's label or in the menu, or **Stop** in **Connections → Browser**. Using the window yourself pauses the agent until **Go on**. A stopped agent stays stopped until you let it work again at the computer.

@@ -4,7 +4,7 @@
 //              another). Never anywhere else, never over a file that is there, and marked as from the internet (the
 //              Mark of the Web), so Windows checks it when it is opened.
 //   get_file   the agent gets a copy of a file on this PC. What is in that folder it takes without a question; for a file
-//              anywhere else the person is asked each time, also when the other questions are switched off.
+//              anywhere else the person is asked, also when the other questions are switched off.
 //
 // What never leaves, whatever the answers: keys and sign-ins (.ssh and the like, key and credential files), AppData as a
 // whole (the Mac's Library: what apps keep for themselves, browser profiles among it), the Windows and Program Files

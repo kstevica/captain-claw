@@ -91,10 +91,10 @@ final class PanelAsker: NSObject, Asker {
     }
 
     private func build(_ r: AskRequest) {
-        let width: CGFloat = 440
+        let width: CGFloat = r.answers.count > 3 ? 500 : 440
         let title = NSTextField(wrappingLabelWithString: r.title)
         title.font = .systemFont(ofSize: 14, weight: .semibold)
-        let detail = NSTextField(wrappingLabelWithString: r.detail)
+        let detail = NSTextField(wrappingLabelWithString: r.says)
         detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
         let hint = NSTextField(labelWithString: "Only a click of your own mouse answers this.")

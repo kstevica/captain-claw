@@ -1724,7 +1724,7 @@ class MacTool(Tool):
                                     "a folder, a list); the answer says when the app didn't take it. get_file: "
                                     "the file on the Mac to get a copy of — a bare name (\"report.pdf\") is in the "
                                     "Mac's Captain folder and needs no question; for a file anywhere else "
-                                    "(\"~/Documents/plan.pdf\") the person is asked each time. Up to 8 MB."},
+                                    "(\"~/Documents/plan.pdf\") the person is asked first. Up to 8 MB."},
             "file": {"type": "string",
                      "description": "put_file: one of your own files, by its path as your file tools show it, "
                                     "or one in your shared folders (vfs:<folder>/<path>). It is "

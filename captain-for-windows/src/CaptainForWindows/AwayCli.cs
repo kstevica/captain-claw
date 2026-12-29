@@ -108,8 +108,11 @@ static class AwayCli
         finally { try { File.Delete(file); } catch { } }
 
         // ── What can be answered from away ──
-        Check("an app: only now, or not now — never a kept answer", AwayDesk.Answers("app").Select(a => a.Id).SequenceEqual(new[] { "not_now", "once" }));
+        Check("an app: only now, or not now", AwayDesk.Answers("app").Select(a => a.Id).SequenceEqual(new[] { "not_now", "once" }));
         Check("something that can't be taken back: once, or don't", AwayDesk.Answers("yes").Select(a => a.Id).SequenceEqual(new[] { "no", "yes" }));
+        Check("a question that says what a longer yes covers: for 30 minutes or always as well, never “Never”",
+            AwayDesk.Answers("app", longer: true).Select(a => a.Id).SequenceEqual(new[] { "not_now", "once", "half_hour", "always" })
+            && AwayDesk.Answers("yes", longer: true).Select(a => a.Id).SequenceEqual(new[] { "no", "yes", "half_hour", "always" }));
 
         // ── The questions that went out ──
         var sentLock = new object();
@@ -139,7 +142,7 @@ static class AwayCli
             && answerIds.SequenceEqual(new[] { "not_now", "once" }) && ask["keep"]?.GetValue<int>() == 600 && id.StartsWith("q_"), ask.ToJsonString());
         desk.Open(q, key, "m1");
         Check("asked again while it is open, it doesn't go out twice", Sent().Count == 1);
-        Check("“Always” from away isn't an answer", !desk.Answered(id, "always", "Telegram") && desk.Asks[key].Answer == null);
+        Check("“Always” from away isn't an answer to a question that doesn't offer it", ask["covers"] == null && !desk.Answered(id, "always", "Telegram") && desk.Asks[key].Answer == null);
         Check("neither is “Never”, nor a made-up one, nor an answer to a question nobody asked",
             !desk.Answered(id, "never", "") && !desk.Answered(id, "yes", "") && !desk.Answered("q_other", "once", ""));
         Check("an answer nobody is waiting for is kept", desk.Answered(id, "once", "Telegram") && desk.Asks[key].Answer == "once");

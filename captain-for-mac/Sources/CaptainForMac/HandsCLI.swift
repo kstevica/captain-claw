@@ -971,7 +971,7 @@ enum HandsCLI {
                 r = await fs.run(["action": "get_file"])
                 check("get_file with no path lists what the folder holds", ok(r) && say(r).contains("reportfinal.txt") && say(r).contains("reportfinal 2.txt") && r["file"] == nil, r)
 
-                // Anywhere else: the person is asked, each time.
+                // Anywhere else: the person is asked.
                 let plan = outside.appendingPathComponent("plan.txt")
                 try? Data("the plan".utf8).write(to: plan)
                 fAsker.next = ["no"]
@@ -987,9 +987,28 @@ enum HandsCLI {
                 r = await fs.run(["action": "get_file", "path": plan.path])
                 check("asking switched off: a file from outside the folder is still asked for", !ok(r) && code(r) == "refused" && fAsker.asked.count == 3, r)
                 store.noAsk = false
+                // For longer: that folder's own files, and no others.
+                let inner = outside.appendingPathComponent("inner", isDirectory: true)
+                try? fm.createDirectory(at: inner, withIntermediateDirectories: true)
+                for f in [outside.appendingPathComponent("notes.txt"), outside.appendingPathComponent(".history"), inner.appendingPathComponent("deep.txt")] {
+                    try? Data("x".utf8).write(to: f)
+                }
+                try? fm.createSymbolicLink(at: outside.appendingPathComponent("link.txt"), withDestinationURL: inner.appendingPathComponent("deep.txt"))
+                fAsker.next = ["always"]
+                r = await fs.run(["action": "get_file", "path": plan.path])
+                let next = await fs.run(["action": "get_file", "path": outside.appendingPathComponent("notes.txt").path])
+                check("always, for a folder: its other files are given without a question", ok(r) && ok(next) && b64(next) == Data("x".utf8) && fAsker.asked.count == 4, next)
+                for f in [".history", "inner/deep.txt", "link.txt"] {
+                    let before = fAsker.asked.count
+                    fAsker.next = ["no"]
+                    r = await fs.run(["action": "get_file", "path": outside.appendingPathComponent(f).path])
+                    check("… but a hidden file, one in a folder inside it, and a link to one are still asked for (\(f))", !ok(r) && code(r) == "refused" && fAsker.asked.count == before + 1, r)
+                }
+                for y in store.lasting where y.agent == "File agent" { store.forget(y) }
+                let soFar = fAsker.asked.count
                 fAsker.next = ["no"]
                 r = await fs.run(["action": "get_file", "path": "../captain-outside-\(getpid())/plan.txt"])
-                check("a path that climbs out of the folder is a file outside it: asked", !ok(r) && code(r) == "refused" && fAsker.asked.count == 4, r)
+                check("a path that climbs out of the folder is a file outside it: asked", !ok(r) && code(r) == "refused" && fAsker.asked.count == soFar + 1, r)
                 let asks = fAsker.asked.count
                 for never in ["~/.ssh/id_ed25519", "~/Library/Keychains/login.keychain-db", "~/work/.env", "/etc/hosts"] {
                     r = await fs.run(["action": "get_file", "path": never])
@@ -1056,10 +1075,10 @@ enum HandsCLI {
                 check("never, whatever the answer: " + what, plain && evenWithAlways)
             }
             check("terminal and scripting apps: on until the person turns them off", store.terminals)
-            check("the question for an app that runs commands says so, and promises no yes each time",
+            check("the question for an app that runs commands says so, and promises no yes before each step",
                   HandsGate.appDetail("Terminal", key: "com.apple.Terminal").contains("runs commands")
-                      && !HandsGate.appDetail("Terminal", key: "com.apple.Terminal").contains("your yes each time")
-                      && HandsGate.appDetail("Mail", key: "com.apple.mail").contains("your yes each time"))
+                      && !HandsGate.appDetail("Terminal", key: "com.apple.Terminal").contains("still needs your yes")
+                      && HandsGate.appDetail("Mail", key: "com.apple.mail").contains("still needs your yes"))
             store.terminals = false
             check("terminals turned off: a terminal is never an agent's", refusedAsNever("com.apple.Terminal"))
             store.terminals = true

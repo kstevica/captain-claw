@@ -10,6 +10,8 @@ Pinned here:
   nobody else; the first answer goes back to the Mac, with where it came from;
 * only the answers a question can have from away go through: an app "only
   now" / "not now", a step "once" / "don't"; "Don't answer" is a no;
+* "for the next 30 min" and "always" are among them only when the computer
+  offers them for that question and says what they cover;
 * a question the Mac settled, or whose Mac is gone, is over: it leaves the
   dialog, the buttons go, and a late answer changes nothing;
 * a Telegram button counts only from the person's own linked chat, and never
@@ -257,9 +259,10 @@ async def _open(deck, mac, **kw) -> dict:
     return (await _until(lambda: _asks(deck["client"], deck["jwt"])))[-1]
 
 
-def _press(n: int, ask_id: str, tg_user: str, *, message_id: int | None = None, chat_type="private") -> dict:
+def _press(n: int, ask_id: str, tg_user: str, *, message_id: int | None = None, chat_type="private",
+           which: int | None = None) -> dict:
     return {"update_id": 900 + n, "callback_query": {
-        "id": f"cb{n}", "from": {"id": int(tg_user), "is_bot": False}, "data": f"mh:{ask_id}:{n % 2}",
+        "id": f"cb{n}", "from": {"id": int(tg_user), "is_bot": False}, "data": f"mh:{ask_id}:{n % 2 if which is None else which}",
         "message": {"message_id": message_id, "chat": {"id": int(tg_user), "type": chat_type}}}}
 
 
@@ -356,6 +359,81 @@ async def test_a_step_that_cant_be_taken_back_and_dont_answer(deck):
         await c.post(f"/fd/asks/{ask['id']}", headers=deck["jwt"], json={"declined": True})
         await _until(lambda: len(mac.answers()) == 3)
         assert mac.answers()[-1] == {"type": "answer", "id": "q_cccccccccccccccc", "answer": "not_now", "via": "Flight Deck"}
+
+
+LONGER = [{"id": "no", "title": "Don't"}, {"id": "yes", "title": "Allow this once"},
+          {"id": "half_hour", "title": "whatever the app calls it"}, {"id": "always", "title": "…"}]
+COVERS = "“30 min” and “Always” cover every copy Scout takes of a file in ~, until you take it back in Settings."
+
+
+async def test_a_yes_can_last_when_the_computer_offers_it_and_says_what_it_covers(deck):
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"](), hello={"os": "windows"}) as pc:
+        ask = await _open(deck, pc, qid="q_aaaaaaaaaaaaaaa1", kind="yes", title="Scout wants to take a copy of “a.txt” in ~",
+                          answers=LONGER, covers=COVERS)
+        q = ask["questions"][0]
+        assert q["choices"] == ["Don't", "Allow this once", "Allow for the next 30 min", "Always allow"]     # our words
+        assert COVERS in q["help"] and "this one step, once" not in q["help"]
+        await c.post(f"/fd/asks/{ask['id']}", headers=deck["jwt"], json={"answers": {"answer": "Allow for the next 30 min"}})
+        await _until(pc.answers)
+        assert pc.answers()[-1] == {"type": "answer", "id": "q_aaaaaaaaaaaaaaa1", "answer": "half_hour", "via": "Flight Deck"}
+        # An app: the same two, and "Never" stays at the computer.
+        ask = await _open(deck, pc, qid="q_aaaaaaaaaaaaaaa2", kind="app", covers="“30 min” and “Always” hold in later tasks too.",
+                          answers=[{"id": i} for i in ("not_now", "once", "half_hour", "always")])
+        q = ask["questions"][0]
+        assert q["choices"] == ["Not now", "Only now", "Allow for the next 30 min", "Always allow"]
+        assert q["help"].endswith("hold in later tasks too. “Never” is said at the PC.")
+        await c.post(f"/fd/asks/{ask['id']}", headers=deck["jwt"], json={"answers": {"answer": "Always allow"}})
+        await _until(lambda: len(pc.answers()) == 2)
+        assert pc.answers()[-1]["answer"] == "always"
+        # Skipped is still a no.
+        ask = await _open(deck, pc, qid="q_aaaaaaaaaaaaaaa3", kind="yes", title="Scout wants to press Send", answers=LONGER, covers=COVERS)
+        await c.post(f"/fd/asks/{ask['id']}", headers=deck["jwt"], json={"declined": True})
+        await _until(lambda: len(pc.answers()) == 3)
+        assert pc.answers()[-1]["answer"] == "no"
+
+
+async def test_a_longer_yes_is_never_offered_by_the_deck_itself(deck):
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        # Not offered by the computer; offered with no word about what it covers; answers that make no sense.
+        for n, more in enumerate(({"covers": COVERS}, {"answers": LONGER}, {"answers": LONGER, "covers": " \n "},
+                                  {"answers": "always", "covers": COVERS}, {"answers": [1, None, {"id": "forever"}], "covers": COVERS})):
+            ask = await _open(deck, mac, qid=f"q_bbbbbbbbbbbbbbb{n}", kind="yes", title=f"Scout wants to press Send {n}", **more)
+            q = ask["questions"][0]
+            assert q["choices"] == ["Don't", "Allow this once"] and "this one step, once" in q["help"], more
+            assert COVERS not in q["help"]
+            r = await c.post(f"/fd/asks/{ask['id']}", headers=deck["jwt"], json={"answers": {"answer": "Always allow"}})
+            assert r.status_code == 422 and mac.answers() == []
+            await mac.send({"type": "ask_over", "id": f"q_bbbbbbbbbbbbbbb{n}", "why": "answered_here"})
+            await _until(lambda: _none(c, deck))
+        # The longest words the computer may send still fit under the question, what it covers whole.
+        long = "covers " + "y" * (mac_away.MAX_COVERS - 7)
+        ask = await _open(deck, mac, qid="q_cccccccccccccccc", kind="app", answers=LONGER, covers=long, detail="d" * 400)
+        assert long in ask["questions"][0]["help"] and len(ask["questions"][0]["help"]) <= person_asks.MAX_HELP
+
+
+async def test_a_longer_yes_from_telegram(deck):
+    deck["link_telegram"]("alice", TG_ALICE)
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        ask = await _open(deck, mac, kind="yes", title="Scout wants to press Send in Mail", answers=LONGER, covers=COVERS)
+        sent = await _until(lambda: [x for x in deck["tg"] if x["method"] == "sendMessage"])
+        assert COVERS in sent[0]["body"]["text"]
+        keys = sent[0]["body"]["reply_markup"]["inline_keyboard"]
+        assert [[k["text"] for k in row] for row in keys] == [["Don't", "Allow this once"], ["Allow for the next 30 min", "Always allow"]]
+        assert [k["callback_data"] for row in keys for k in row] == [f"mh:{ask['id']}:{i}" for i in range(4)]
+        message_id = mac_away._OPEN[ask["id"]].message
+        assert await ts.route_update(deck["db"], _press(3, ask["id"], TG_ALICE, message_id=message_id, which=3)) == "mac_away:answered"
+        await _until(mac.answers)
+        assert mac.answers() == [{"type": "answer", "id": "q_0123456789abcdef", "answer": "always", "via": "Telegram"}]
+        edit = await _until(lambda: [x for x in deck["tg"] if x["method"] == "editMessageText"])
+        assert edit[0]["body"]["text"].endswith("You answered: Always allow.")
+        # A press of a button the question doesn't have changes nothing.
+        ask = await _open(deck, mac, qid="q_dddddddddddddddd", kind="yes", title="Scout wants to press Delete in Mail")
+        await _until(lambda: mac_away._OPEN[ask["id"]].message)
+        message_id = mac_away._OPEN[ask["id"]].message
+        assert await ts.route_update(deck["db"], _press(5, ask["id"], TG_ALICE, message_id=message_id, which=3)) == "mac_away:over"
+        assert len(mac.answers()) == 1 and len(await _asks(deck["client"], deck["jwt"])) == 1
 
 
 async def test_what_isnt_a_question_from_away_is_never_put(deck):

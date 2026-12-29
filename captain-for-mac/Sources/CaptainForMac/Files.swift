@@ -7,9 +7,9 @@ import Foundation
 //              (~/Downloads/Captain unless they pick another). Never anywhere else, never over
 //              a file that is there, and marked as downloaded, so the system checks it when opened.
 //   get_file   the agent gets a copy of a file on this Mac. What is in that folder it takes
-//              without a question; for a file anywhere else the person is asked each time —
+//              without a question; for a file anywhere else the person is asked —
 //              also when the other questions are switched off: a copy that left can't be
-//              taken back.
+//              taken back. They can say yes for longer, for that one folder (`longer`).
 //
 // Keys, sign-ins, what apps keep in the Library and system files are never passed
 // (NeverList.file). The file travels inside the request and its answer, so there
@@ -133,8 +133,9 @@ extension HandsSession {
         }
         let place = Self.shown(url.deletingLastPathComponent())
         if !free {
-            // A copy that left can't be taken back: asked each time, whatever else is switched off.
-            try await gate.yes("take a copy of “\(name)” (\(Self.size(bytes)))", why: "the copy leaves this Mac", in: place, always: true)
+            // A copy that left can't be taken back: asked whatever else is switched off, until the person allows it for longer.
+            try await gate.yes("take a copy of “\(name)” (\(Self.size(bytes)))", why: "the copy leaves this Mac", in: place, always: true,
+                               longer: Self.longer(url, place))
             if let why = NeverList.file(url) { throw Fail("never", why) }        // the person took their time: still the same file?
         }
         guard let data = try? Data(contentsOf: url), data.count <= Self.maxFileBytes else {
@@ -142,6 +143,18 @@ extension HandsSession {
         }
         return ["say": "A copy of “\(name)” (\(Self.size(data.count))) from \(place).", "file": data.base64EncodedString(), "file_name": name,
                 "way": "file", "log": "Gave it a copy of “\(name)” (\(Self.size(data.count))) from \(place)."]
+    }
+
+    /// What a longer yes to a copy covers: the files of that one folder. Not a hidden file (settings and histories
+    /// that nobody has in mind when they say "always" for a folder), nor a link to a file somewhere else: those are
+    /// asked for each time.
+    static func longer(_ url: URL, _ place: String) -> HandsGate.Longer? {
+        let folder = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let real = url.resolvingSymlinksInPath().standardizedFileURL
+        let hidden = (try? url.resourceValues(forKeys: [.isHiddenKey]))?.isHidden ?? true
+        guard real.deletingLastPathComponent().path == folder, !hidden, !url.lastPathComponent.hasPrefix(".") else { return nil }
+        return .init(key: HandsGate.copyKey(folder), covers: "copies of files in \(place) (not hidden ones, nor those in folders inside it)",
+                     words: "Take copies of files in this folder")
     }
 
     // ── put_file: a file of the agent's, saved here ──

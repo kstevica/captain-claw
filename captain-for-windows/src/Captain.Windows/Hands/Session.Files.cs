@@ -4,7 +4,7 @@
 //              pick another). Never anywhere else, never over a file that is there, and marked as from the internet
 //              (the Mark of the Web), so Windows checks it when it is opened.
 //   get_file   the agent gets a copy of a file on this PC. What is in that folder it takes without a question; for a
-//              file anywhere else the person is asked each time — also when the other questions are switched off: a
+//              file anywhere else the person is asked — also when the other questions are switched off, until they say yes for longer: a
 //              copy that left can't be taken back.
 //
 // The file travels inside the request and its answer, so there is a size it can't be over.
@@ -116,8 +116,9 @@ public sealed partial class Session
         var place = Shown(Path.GetDirectoryName(path) ?? path);
         if (!free)
         {
-            // A copy that left can't be taken back: asked each time, whatever else is switched off.
-            await Gate.Yes($"take a copy of “{name}” ({FileRules.Size(bytes)})", "the copy leaves this PC", place, always: true);
+            // A copy that left can't be taken back: asked whatever else is switched off, until the person allows it for longer.
+            await Gate.Yes($"take a copy of “{name}” ({FileRules.Size(bytes)})", "the copy leaves this PC", place, always: true,
+                longer: LongerCopy(path, real, place));
             // The person took their time: still the same kind of file?
             if (FileRules.Why(Real(path), FilePlaces, File.Exists(path) ? new FileInfo(path).Length : null) is { } now) throw new Fail("never", now);
         }
@@ -131,6 +132,21 @@ public sealed partial class Session
             ["file"] = Convert.ToBase64String(data), ["file_name"] = name, ["way"] = "file",
             ["log"] = $"Gave it a copy of “{name}” ({FileRules.Size(data.Length)}) from {place}.",
         };
+    }
+
+    /// What a longer yes to a copy covers: the files of that one folder. Not a hidden file (settings and histories that
+    /// nobody has in mind when they say "always" for a folder), nor a link to a file somewhere else: those are asked for
+    /// each time.
+    static Longer? LongerCopy(string path, string real, string place)
+    {
+        try
+        {
+            var folder = Real(Path.GetDirectoryName(path) ?? "");
+            if (folder.Length == 0 || !string.Equals(Path.GetDirectoryName(real), folder, StringComparison.OrdinalIgnoreCase)) return null;
+            if (Path.GetFileName(path).StartsWith('.') || (File.GetAttributes(real) & (FileAttributes.Hidden | FileAttributes.System)) != 0) return null;
+            return new Longer(HandsGate.CopyKey(folder), $"copies of files in {place} (not hidden ones, nor those in folders inside it)", "Take copies of files in this folder");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
 
     // ── put_file: a file of the agent's, saved here ──

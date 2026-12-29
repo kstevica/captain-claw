@@ -453,16 +453,17 @@ sealed class AskWindow : IAsker, IAtPc
     {
         var w = Overlay.Make(through: false, topmost: true);
         w.SizeToContent = SizeToContent.WidthAndHeight;
-        var body = new StackPanel { Margin = new Thickness(16, 14, 16, 14), Width = 360 };
+        var body = new StackPanel { Margin = new Thickness(16, 14, 16, 14), Width = r.Answers.Length > 3 ? 480 : 360 };
         var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
         head.Children.Add(Theme.Mark(18));
         head.Children.Add(new TextBlock { Text = "  Captain", FontSize = 12, Foreground = Theme.Sub, FontFamily = Theme.Font, VerticalAlignment = VerticalAlignment.Center });
         body.Children.Add(head);
         body.Children.Add(Theme.T(r.Title, 15, null, FontWeights.SemiBold));
-        var detail = Theme.T(r.Detail, 12.5, Theme.Sub);
+        var detail = Theme.T(r.Says, 12.5, Theme.Sub);
         detail.Margin = new Thickness(0, 4, 0, 12);
         body.Children.Add(detail);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        // (Wraps rather than cuts an answer off, should larger text not fit them in one line.)
+        var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         for (var i = 0; i < r.Answers.Length; i++)
         {
             var a = r.Answers[i];

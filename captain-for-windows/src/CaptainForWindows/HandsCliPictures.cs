@@ -583,7 +583,7 @@ sealed partial class HandsTest
         r = await F("get_file");
         Check("get_file with no path lists what the folder holds", Ok(r) && Say(r).Contains("reportfinal.txt") && Say(r).Contains("reportfinal 2.txt") && r["file"] == null, Why(r));
 
-        // Anywhere else: the person is asked, each time.
+        // Anywhere else: the person is asked.
         var plan = Path.Combine(outside, "plan.txt");
         File.WriteAllText(plan, "the plan");
         fAsker.Then("no");
