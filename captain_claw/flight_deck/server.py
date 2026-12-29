@@ -70,6 +70,7 @@ from captain_claw.flight_deck import shared_workspace
 from captain_claw.flight_deck import usage_quota, usage_spend
 from captain_claw.flight_deck import agent_idle
 from captain_claw.flight_deck import agent_busy
+from captain_claw.flight_deck import handed_work
 
 
 # ── Console logging: timestamps + ANSI colors ──────────────────────────
@@ -9309,6 +9310,7 @@ async def _consult_peer_events(
     image_paths: list[str] | None = None, file_paths: list[str] | None = None,
     no_flow: bool = False, deny_tools: list[str] | None = None, no_broadcast: bool = False,
     automation: dict[str, Any] | None = None, lane: str = "",
+    longest: float = 0.0, work: handed_work.Work | None = None,
 ):
     """Consult the agent at ``host:port`` (authenticated with ``auth``) and yield
     its intermediate events, then a final ``{"ok": True, "done": True, ...}`` or
@@ -9316,6 +9318,12 @@ async def _consult_peer_events(
     adds ``"member_private": "data" | "content"`` to the final dict; the
     response itself stays plain (callers that relay it to an agent add
     ``_private_relay_header``; FlowRunner's outputs can reach a person).
+
+    ``timeout`` is the whole wait. With ``longest`` it is how long the peer may
+    say nothing instead, and ``longest`` the whole wait: for work nobody sits
+    waiting on, which goes on past any fixed limit (handed_work.Patience).
+    ``work`` keeps count of the peer's steps; what it says between them stays
+    there (the events can go to another deck).
 
     No authorization here: the caller vouches for the target. /fd/consult-peer
     resolves host/port/auth from FD's records after `_resolve_peer_caller`; the
@@ -9387,31 +9395,39 @@ async def _consult_peer_events(
             if automation:
                 # Automated-turn marker: no user typed this (flow step, peer).
                 _chat_payload["automation"] = automation
+            if work is not None:
+                _chat_payload["client_msg_id"] = work.frame_id
             await ws.send(json.dumps(_chat_payload))
 
             # Stream events until we get the final assistant response
             response_parts: list[str] = []
             relay_level = ""  # PR D: the peer marked its reply member-private
             final_usage: dict | None = None  # trailing LLM-usage summary
-            deadline = asyncio.get_event_loop().time() + timeout
+            clock = asyncio.get_event_loop().time
+            began = clock()
+            patience = handed_work.Patience(timeout, longest_s=longest or timeout, now=began)
             recv_interval = 15.0  # heartbeat every 15s of silence
             _busy_retries = 0     # peer is single-threaded; wait it out
             while True:
-                remaining = deadline - asyncio.get_event_loop().time()
+                remaining = patience.left(clock())
                 if remaining <= 0:
                     if not response_parts:
-                        yield {"ok": False, "error": "Timed out waiting for response"}
+                        yield {"ok": False, "error": (
+                            f"nothing heard from it for {int(timeout // 60)} minutes" if longest
+                            else "Timed out waiting for response")}
                         return
                     break
                 try:
                     raw = await asyncio.wait_for(ws.recv(), timeout=min(remaining, recv_interval))
                 except asyncio.TimeoutError:
                     # No message in recv_interval — send heartbeat and keep waiting
-                    elapsed = int(timeout - remaining)
-                    yield {"event": "heartbeat", "data": {"elapsed": elapsed, "timeout": int(timeout)}}
+                    yield {"event": "heartbeat", "data": {"elapsed": int(clock() - began), "timeout": int(timeout)}}
                     continue
+                patience.heard(clock())
                 msg = json.loads(raw)
                 msg_type = msg.get("type", "")
+                if work is not None:
+                    work.note(msg_type, msg)
 
                 # Forward interesting intermediate events
                 if msg_type in _FORWARD_TYPES:
@@ -9492,6 +9508,11 @@ async def consult_peer(req: ConsultPeerRequest, request: Request, user: dict | N
     attachment = await _read_agent_attachment(caller_agent, req.attach_path) if req.attach_path else None
 
     async def _event_stream():
+        with _handed("consult", caller_agent, req.port, req.message) as work:
+            async for line in _consulted(work):
+                yield line
+
+    async def _consulted(work: handed_work.Work):
         # Transfer the attached file to the target (FD holds its auth).
         _img, _fil = list(req.image_paths), list(req.file_paths)
         if attachment is not None:
@@ -9504,7 +9525,7 @@ async def consult_peer(req: ConsultPeerRequest, request: Request, user: dict | N
             source_name=req.source_name, timeout=req.timeout,
             image_paths=_img, file_paths=_fil, no_flow=req.no_flow,
             deny_tools=req.deny_tools, no_broadcast=req.no_broadcast,
-            automation=_peer_automation(req.mail_intent_text),
+            automation=_peer_automation(req.mail_intent_text), work=work,
         )) as events:
             async for evt in events:
                 _lvl = evt.get("member_private") if evt.get("done") else ""
@@ -9522,6 +9543,17 @@ async def consult_peer(req: ConsultPeerRequest, request: Request, user: dict | N
                 yield json.dumps(evt) + "\n"
 
     return StreamingResponse(_event_stream(), media_type="application/x-ndjson")
+
+
+def _handed(kind: str, caller_agent: dict | None, target_port: int, message: str):
+    """What the calling agent gives the agent on ``target_port``, listed while it
+    is carried (handed_work.going). A caller that is no process agent of this
+    deck leaves no trace: there is no agent to say it is working for."""
+    reg = _load_process_registry()
+    sender = str(caller_agent.get("slug") or "") if caller_agent and caller_agent.get("kind") == "process" else ""
+    return handed_work.going(
+        kind, from_slug=sender, from_name=agent_family.name_of(reg, sender) if sender else "",
+        to_slug=_slug_at_port(reg, target_port) if sender else "", message=message)
 
 
 class DelegatePeerRequest(BaseModel):
@@ -9594,6 +9626,10 @@ async def delegate_peer(req: DelegatePeerRequest, request: Request, user: dict |
     attachment = await _read_agent_attachment(caller_agent, req.attach_path) if req.attach_path else None
 
     async def _background():
+        with _handed("delegate", caller_agent, target_port, req.message) as work:
+            await _carried(work)
+
+    async def _carried(work: handed_work.Work):
         log.info("delegate_background: started", target=peer_display, source=req.source_name,
                  target_port=target_port, source_port=source_port)
 
@@ -9631,25 +9667,30 @@ async def delegate_peer(req: DelegatePeerRequest, request: Request, user: dict |
                     if _fil:
                         _payload["file_paths"] = _fil
                     _payload["automation"] = _peer_automation(req.mail_intent_text)
+                    _payload["client_msg_id"] = work.frame_id
                     await ws.send(json.dumps(_payload))
                     log.info("delegate_background: task sent to target", target=peer_display)
 
-                    # Wait for the final response
-                    deadline = asyncio.get_event_loop().time() + req.timeout
+                    # Wait for the final response: as long as it is at work (the
+                    # asker isn't waiting on us), up to req.timeout of silence.
+                    clock = asyncio.get_event_loop().time
+                    patience = handed_work.Patience(req.timeout, now=clock())
                     recv_interval = 30.0
                     _busy_retries = 0  # peer is single-threaded; wait it out instead of erroring back
                     while True:
-                        remaining = deadline - asyncio.get_event_loop().time()
+                        remaining = patience.left(clock())
                         if remaining <= 0:
-                            response_text = f"[Timeout] {peer_display} did not finish within {int(req.timeout)}s"
+                            response_text = f"[Timeout] Nothing heard from {peer_display} for {int(req.timeout)}s"
                             log.warning("delegate_background: target timed out", target=peer_display, timeout=req.timeout)
                             break
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=min(remaining, recv_interval))
                         except asyncio.TimeoutError:
                             continue
+                        patience.heard(clock())
                         msg = json.loads(raw)
                         msg_type = msg.get("type", "")
+                        work.note(msg_type, msg)
                         if msg_type == "chat_message" and msg.get("role") == "assistant" and not msg.get("replay"):
                             response_text = msg.get("content", "(no response)")
                             relay_level = _private_relay_level(relay_level, msg.get("member_private"))
@@ -9681,6 +9722,7 @@ async def delegate_peer(req: DelegatePeerRequest, request: Request, user: dict |
             response_text = f"[Error] Could not reach {peer_display}: {exc}"
             log.error("delegate_background: phase 1 failed", target=peer_display, error=str(exc))
 
+        handed_work.done(work)  # answered: what's left is telling the asker
         brought = 0
         if not response_text:
             response_text = "(no response received)"
@@ -9861,7 +9903,8 @@ class FamilySendRequest(BaseModel):
     to: str = Field(min_length=1, max_length=120)
     message: str = Field(min_length=1, max_length=8000)
     mode: str = "ask"  # ask: wait for the answers; task: they work, one summary comes back later
-    # Seconds each recipient gets (ask: at most _FANOUT_ASK_MAX_S, the tool waits for it).
+    # Seconds each recipient gets (ask: at most _FANOUT_ASK_MAX_S, the tool waits for it;
+    # task: how long it may say nothing — while it works, its answer is waited for).
     timeout: float = Field(default=0, ge=0, le=1800)
     # The asking agent's own words for the mail guard (as consult/delegate).
     mail_intent_text: str = ""
@@ -9891,8 +9934,11 @@ async def _owner_agent_groups(owner: str) -> Any:
 
 
 async def _fanout_one(reg: dict, caller: str, target: str, text: str, *, timeout: float,
-                      intent: str) -> dict[str, Any]:
-    """One recipient of an ask/task: its answer (or why there is none)."""
+                      intent: str, longest: float = 0.0,
+                      work: handed_work.Work | None = None) -> dict[str, Any]:
+    """One recipient of an ask/task: its answer (or why there is none).
+    ``timeout`` / ``longest`` as in ``_consult_peer_events``; ``work`` keeps
+    count of its steps."""
     import contextlib
 
     e = reg.get(target) or {}
@@ -9905,7 +9951,8 @@ async def _fanout_one(reg: dict, caller: str, target: str, text: str, *, timeout
     try:
         async with contextlib.aclosing(_consult_peer_events(
             _PEER_AGENT_HOST, port, auth, text, source_name=agent_family.name_of(reg, caller),
-            timeout=timeout, automation=_peer_automation(intent),
+            timeout=timeout, longest=longest, automation=_peer_automation(intent),
+            work=work,
         )) as events:
             async for evt in events:
                 if evt.get("done") or evt.get("ok") is False:
@@ -9954,7 +10001,7 @@ async def family_send(req: FamilySendRequest, request: Request, user: dict | Non
 
     ``ask``: every recipient is asked at once (woken if asleep); the answers come
     back together in the response. ``task``: they get it at once; when all are
-    done (or out of time) the caller gets one turn on all the results. Each
+    done (or went silent) the caller gets one turn on all the results. Each
     message says who sent it and how they're related. Refused: an agent being
     asked can't ask in turn (it would wait on its asker); 2 going per caller;
     ``_FANOUTS_PER_HOUR``."""
@@ -10004,14 +10051,19 @@ async def family_send(req: FamilySendRequest, request: Request, user: dict | Non
         hint = f"\n{ANSWER_FILES_HINT}" if _carries_files(reg, me, target) else ""
         return f"{family_carrier.sender_line(reg, me, target)}\n{intro}{among}{hint}\n\n{req.message}"
 
+    async def _one(target: str) -> dict[str, Any]:
+        with handed_work.going(req.mode, from_slug=me, from_name=agent_family.name_of(reg, me),
+                               to_slug=target, message=req.message) as work:
+            return await _fanout_one(
+                reg, me, target, _text(target), timeout=timeout, intent=req.mail_intent_text or req.message,
+                longest=handed_work.LONGEST_S if req.mode == "task" else 0.0, work=work)
+
     async def _all() -> list[dict[str, Any]]:
         if req.mode == "ask":
             for t in targets:
                 _being_asked[t] = me
         try:
-            return list(await asyncio.gather(*(
-                _fanout_one(reg, me, t, _text(t), timeout=timeout, intent=req.mail_intent_text or req.message)
-                for t in targets)))
+            return list(await asyncio.gather(*(_one(t) for t in targets)))
         finally:
             if req.mode == "ask":
                 for t in targets:
@@ -10039,8 +10091,8 @@ async def family_send(req: FamilySendRequest, request: Request, user: dict | Non
     app.state._fanout_tasks.add(t)
     t.add_done_callback(app.state._fanout_tasks.discard)
     return {"ok": True, "to": req.to, "mode": "task", "sent_to": names,
-            "message": f"Given to {', '.join(names)}. Their results come back to you together when all are done "
-                       f"(at most {int(timeout // 60)} minutes)."}
+            "message": f"Given to {', '.join(names)}. Their results come back to you together when all are done, "
+                       "however long the work takes. Your owner can watch it from this chat."}
 
 
 # ── Remote agents (other Flight Decks, over the BotPort link) ──
@@ -11684,6 +11736,9 @@ class ProcessInfo(BaseModel):
     # In a turn right now, by its own account (agent_busy): the list shows it
     # working even when no chat with it is open (its parent set it to work).
     busy: bool = False
+    # What other agents gave it and it hasn't answered yet (handed_work): who
+    # asked, what for, how far along it is.
+    handed: list[dict[str, Any]] = Field(default_factory=list)
     # The agent group the deck asks for it ("First Mate" for a factory's
     # workers): the page puts it there once, and never again if it's moved out.
     group: str = ""
@@ -11754,6 +11809,9 @@ async def list_processes(request: Request, user: dict | None = _agent_manager_de
             agent_ref=agent_sharing.process_ref(slug, entry),
             asleep=not alive and bool(entry.get("asleep")) and not entry.get("stopped"),
             busy=slug in busy,
+            # Not for an admin managing someone's agents: what a person's agents
+            # say to each other is theirs.
+            handed=[] if getattr(request.state, "acting_admin_id", "") else handed_work.for_agent(slug),
             group=str(entry.get("group") or "")[:60],
             **agent_family.view(registry, slug),
         ))
