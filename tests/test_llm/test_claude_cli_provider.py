@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 
 import pytest
 
@@ -261,3 +263,24 @@ async def test_streaming_synthetic_auth_error_raises(monkeypatch):
     with pytest.raises(LLMAPIError) as exc:
         await _collect(prov)
     assert "setup-token" in str(exc.value)
+
+
+# ── streaming from a real process ────────────────────────────────────────
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a Unix script")
+async def test_much_on_stderr_does_not_block_the_reply(tmp_path):
+    """Nobody reads the CLI's stderr while a reply is streamed. As a pipe it
+    filled up, the CLI blocked on its next warning, and no reply came."""
+    result = json.dumps({"type": "result", "is_error": False, "result": "Hello!"})
+    delta = json.dumps({"type": "stream_event", "event": {
+        "type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello!"}}})
+    script = tmp_path / "cli.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdin.read()\n"
+        "sys.stderr.write('warning: something\\n' * 50_000)\n"
+        f"print({delta!r})\nprint({result!r})\n")
+    cli = tmp_path / "claude"
+    cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n')
+    cli.chmod(0o755)
+    prov = ClaudeCLIProvider(model="sonnet", cli_path=str(cli))
+    assert await asyncio.wait_for(_collect(prov), 10) == "Hello!"
