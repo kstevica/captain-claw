@@ -638,3 +638,36 @@ async def test_rows_refused_twice_then_fixed_get_no_stop(agent, tmp_path, monkey
     assert "Wrote fragments 028 and 029." in reply
     saved = {p.name: p.read_text() for p in tmp_path.rglob("frag_0*.tsv")}
     assert saved == {"frag_028.tsv": _fragment(), "frag_029.tsv": _fragment(start=6)}
+
+
+# ── Unknown-tool hint: a made-up tool name gets a useful answer ────────
+
+def test_unknown_tool_suggests_the_closest_real_tool() -> None:
+    avail = ["shell", "web_search", "read", "write", "edit", "mac"]
+    msg = lg.unknown_tool_message("powershell", avail, seen=1)
+    assert "powershell" in msg
+    assert "`shell`" in msg  # the closest real tool
+    assert "does not exist" not in msg.lower() or "No tool named" in msg
+    assert "STOP" not in msg  # first time is a gentle nudge
+
+
+def test_unknown_tool_says_stop_once_the_name_repeats() -> None:
+    avail = ["shell", "read", "write"]
+    msg = lg.unknown_tool_message("powershell", avail, seen=2)
+    assert msg.startswith("STOP")
+    assert "`shell`" in msg
+    assert "will not appear" in msg
+
+
+def test_unknown_tool_with_no_near_match_points_to_search_tools() -> None:
+    avail = ["shell", "read", "write", "mac"]
+    msg = lg.unknown_tool_message("frobnicate_xyz", avail, seen=1)
+    assert "search_tools" in msg
+    assert "frobnicate_xyz" in msg
+
+
+def test_unknown_tool_handles_an_empty_toolset() -> None:
+    # list_tools can come back empty; the hint must not crash.
+    msg = lg.unknown_tool_message("powershell", [], seen=1)
+    assert "powershell" in msg
+    assert "search_tools" in msg
