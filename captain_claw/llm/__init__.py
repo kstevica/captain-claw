@@ -3274,8 +3274,8 @@ class ClaudeCLIProvider(LLMProvider):
 
     @staticmethod
     def _exit_error(code: int, stderr: bytes) -> LLMAPIError:
-        """The error for a CLI that failed without an answer: its exit code and
-        the end of what it wrote to stderr, where the reason is."""
+        """The error for a CLI that failed before its answer was whole: its exit
+        code and the end of what it wrote to stderr, where the reason is."""
         from captain_claw.safety_guard import mask_secrets
 
         text, _ = mask_secrets(stderr[-_CLI_STDERR_READ:].decode("utf-8", "replace"))
@@ -3464,14 +3464,15 @@ class ClaudeCLIProvider(LLMProvider):
                     if ev.get("is_error"):
                         raise LLMAPIError(self._auth_hint(str(ev.get("result", ""))))
                     break
-            else:  # its output ended without a result
+            else:  # its output ended without a result: did it fail?
+                # The exit code comes a moment after the output's end.
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(proc.wait(), _CLI_END_WAIT_S)
+                if proc.returncode:  # any text that came is only part of a reply
+                    errors.seek(max(0, errors.seek(0, os.SEEK_END) - _CLI_STDERR_READ))
+                    raise self._exit_error(proc.returncode, errors.read(_CLI_STDERR_READ))
                 if not streamed:
-                    # The exit code comes a moment after the output's end.
-                    with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(proc.wait(), _CLI_END_WAIT_S)
-                    if proc.returncode:
-                        errors.seek(max(0, errors.seek(0, os.SEEK_END) - _CLI_STDERR_READ))
-                        raise self._exit_error(proc.returncode, errors.read(_CLI_STDERR_READ))
+                    raise LLMAPIError("claude CLI returned no output")
         finally:
             errors.close()
             if sp_file:

@@ -285,14 +285,18 @@ def _stand_in(folder, code) -> ClaudeCLIProvider:
     return ClaudeCLIProvider(model="sonnet", cli_path=str(cli))
 
 
-async def _streamed_error(prov, prompt="hi", system="") -> str:
+async def _streamed_error(prov, prompt="hi", system="", came="") -> str:
+    """The error the streamed reply ends with, after the text *came*."""
     messages = [Message(role="system", content=system), Message(role="user", content=prompt)]
+    pieces = []
 
     async def _read():
-        return [piece async for piece in prov.complete_streaming(messages)]
+        async for piece in prov.complete_streaming(messages):
+            pieces.append(piece)
 
     with pytest.raises(LLMAPIError) as exc:
         await asyncio.wait_for(_read(), 10)
+    assert "".join(pieces) == came
     return str(exc.value)
 
 
@@ -356,6 +360,47 @@ async def test_a_secret_on_stderr_is_masked(tmp_path):
     for error in (await _streamed_error(prov), str(exc.value)):
         assert "bad token sk-ant-…" in error and error.endswith(" given")
         assert "Ab3" not in error
+
+
+@unix_only
+@pytest.mark.parametrize("ending, error", [
+    ("sys.exit('error: connection lost')\n", "claude CLI exited 1: error: connection lost"),
+    ("os.kill(os.getpid(), 9)\n", "claude CLI exited -9: it gave no reason"),
+], ids=["fails", "killed"])
+async def test_a_reply_that_breaks_off_is_an_error(tmp_path, ending, error):
+    """What had come looked like the whole reply."""
+    prov = _stand_in(tmp_path, f"import os\nsys.stdin.read()\nprint({_DELTA!r}, flush=True)\n{ending}")
+    assert await _streamed_error(prov, came="Hello!") == error
+
+
+@unix_only
+@pytest.mark.parametrize("ending", ["", "import os, time\nos.close(1)\ntime.sleep(60)\n"],
+                         ids=["ends well", "lives on"])
+async def test_a_cli_that_says_nothing_is_an_error(tmp_path, ending):
+    prov = _stand_in(tmp_path, "sys.stdin.read()\n" + ending)
+    assert await _streamed_error(prov) == "claude CLI returned no output"
+
+
+@unix_only
+async def test_the_whole_reply_and_the_streamed_one_say_alike_that_nothing_came(tmp_path):
+    prov = _stand_in(tmp_path, "sys.stdin.read()\n")
+    with pytest.raises(LLMAPIError) as exc:
+        await prov.complete([Message(role="user", content="hi")])
+    assert str(exc.value) == await _streamed_error(prov)
+
+
+@unix_only
+async def test_an_empty_reply_with_a_result_is_no_error(tmp_path):
+    """The CLI says it is done, and the model had nothing to say."""
+    empty = json.dumps({"type": "result", "is_error": False, "result": ""})
+    prov = _stand_in(tmp_path, f"sys.stdin.read()\nprint({empty!r})\n")
+    assert await asyncio.wait_for(_collect(prov), 10) == ""
+
+
+@unix_only
+async def test_text_without_a_result_is_kept_when_the_cli_ends_well(tmp_path):
+    prov = _stand_in(tmp_path, f"sys.stdin.read()\nprint({_DELTA!r})\n")
+    assert await asyncio.wait_for(_collect(prov), 10) == "Hello!"
 
 
 @unix_only
