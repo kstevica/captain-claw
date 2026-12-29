@@ -152,8 +152,8 @@ CaptainForWindows --hands-link -deckURL <address> … [--nobody] [--away]
 
 A question at the PC counts only a click of the real mouse. Windows passes the clicks of a remote connection (Chrome
 Remote Desktop, Remote Desktop, TeamViewer, …) on as a program's, so those don't answer it: the question says so,
-and goes to Flight Deck as well, where you answer it as from away ("Only now" or "Not now" for an app; "Always" and
-"Never" are still said at the PC). It goes there at once while Windows' Remote Desktop or Chrome Remote Desktop is
+and goes to Flight Deck as well, where you answer it as from away ("Only now" or "Not now" for an app, or for
+the next 30 minutes or always; "Never" is still said at the PC). It goes there at once while Windows' Remote Desktop or Chrome Remote Desktop is
 connected, and for ten minutes after a click that didn't count, whatever tool brought it; a question about an app
 that runs commands included, since you are looking at the PC.
 

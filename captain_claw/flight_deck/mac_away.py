@@ -10,13 +10,16 @@ answer counts; it goes back to the Mac as ``{"type": "answer"}``.
 
 What this relay is not: a way for Flight Deck to allow anything. The Mac
 decides what an answer from away can be (an app "only now" or "not now";
-something that can't be taken back "once" or "don't"; never a kept answer),
-whether away mode is on, whether the question is still open, and which
-request of the agent's the answer is for; an answer it didn't ask for is
-dropped there. Here the same is checked on the way:
+something that can't be taken back "once" or "don't"; either of them for the
+next 30 minutes or always, when the Mac offers that for this very question and
+says what it covers), whether away mode is on, whether the question is still
+open, and which request of the agent's the answer is for; an answer it didn't
+ask for is dropped there. What a longer yes covers, how long it holds and
+taking it back are the Mac's too: nothing of it is kept here. Here the same is
+checked on the way:
 
-* the answers a question may carry, and that the question came from the
-  answering person's own Mac;
+* the answers a question may carry (:func:`offered`), and that the question
+  came from the answering person's own Mac;
 * who answers: the signed-in person in their pages, or their own linked
   Telegram chat. On a deck without sign-in a page can't tell the person from
   anything else on the machine, so there the question is carried by Telegram
@@ -61,15 +64,18 @@ ANSWERS: dict[str, tuple[tuple[str, str], ...]] = {
     "app": (("not_now", "Not now"), ("once", "Only now")),
     "yes": (("no", "Don't"), ("yes", "Allow this once")),
 }
+# A yes that lasts, for either kind: only when the computer offers it for this question (an app
+# from before it doesn't; neither does one that asks about something allowed once at most).
+LONGER: tuple[tuple[str, str], ...] = (("half_hour", "Allow for the next 30 min"), ("always", "Always allow"))
 # "Skip it" in the dialog is a no.
 DECLINED = {"app": "not_now", "yes": "no"}
 KEEP_MIN_S, KEEP_MAX_S = 30.0, 600.0
 MAX_OPEN_PER_MAC = 5
-MAX_TITLE, MAX_DETAIL = 200, 400
+MAX_TITLE, MAX_DETAIL, MAX_COVERS = 200, 400, 320
 TELEGRAM_WAIT_S = 8.0
 CALLBACK = "mh"          # a Telegram button's data: "mh:<question id>:<which answer>"
 _MAC_ID_RE = re.compile(r"^q_[0-9a-f]{8,32}$")
-_CALLBACK_RE = re.compile(r"^mh:(xa_[0-9a-f]{16}):([01])$")
+_CALLBACK_RE = re.compile(r"^mh:(xa_[0-9a-f]{16}):([0-3])$")
 # What the browser tool asks of a browser that changes nothing there (browser_hands.py).
 BROWSER_READS = frozenset({"status", "tabs", "screenshot", "zoom", "read_page", "find", "page_text", "read"})
 
@@ -90,6 +96,26 @@ _NOTE = {
     "app": "From here you can allow it for this task only. “Always” and “Never” are said at the {}.",
     "yes": "From here you can allow this one step, once.",
 }
+# The same when a longer yes is offered: what it covers is in the computer's own words before it.
+_NOTE_LONGER = {"app": "“Never” is said at the {}.", "yes": ""}
+
+
+def offered(kind: str, answers: Any, covers: str) -> tuple[tuple[str, str], ...]:
+    """The answers this question is put with: the two its kind always has, and a longer yes when the
+    computer lists it among the question's *answers* and says what it *covers*. The words on the
+    buttons are ours; an answer we don't know is left out."""
+    said = {str(a.get("id") or "") for a in answers if isinstance(a, dict)} if isinstance(answers, list) else set()
+    return ANSWERS[kind] + (tuple(a for a in LONGER if a[0] in said) if covers else ())
+
+
+def _help(away: Any, word: str) -> str:
+    """What is said under the question: the computer's words about it, what a longer yes covers, and what can be
+    said from here."""
+    longer = len(away.answers) > len(ANSWERS[away.kind])
+    tail = " ".join(x for x in ((away.covers, _NOTE_LONGER[away.kind].format(word)) if longer
+                                else (_NOTE[away.kind].format(word),)) if x)
+    room = person_asks.MAX_HELP - len(tail) - 1
+    return f"{away.detail[:room].rstrip()} {tail}".strip()
 
 
 def _word(conn: Any) -> str:
@@ -123,6 +149,9 @@ class _Away:
     slug: str
     title: str
     ask_id: str                  # the question's id here (person_asks: xa_…)
+    answers: tuple[tuple[str, str], ...] = ()   # what it can be answered with (offered)
+    detail: str = ""             # the computer's words under the title
+    covers: str = ""             # … and about what a longer yes covers
     ask: person_asks.Ask | None = None
     via: str = "Flight Deck"     # where the answer came from
     chat: str = ""               # the Telegram chat and message that carry its buttons
@@ -205,14 +234,16 @@ async def asked(conn: Any, msg: dict) -> str:
     except (TypeError, ValueError, OverflowError):
         keep = KEEP_MAX_S
     keep = max(KEEP_MIN_S, min(keep, KEEP_MAX_S)) if keep == keep else KEEP_MAX_S
+    covers = _line(msg.get("covers"), MAX_COVERS)
     away = _Away(conn=conn, mac_id=mac_id, kind=kind, owner=str(conn.user_id), slug=_line(msg.get("agent"), 80),
-                 title=title, ask_id="xa_" + secrets.token_hex(8), remote=remote)
+                 title=title, ask_id="xa_" + secrets.token_hex(8), answers=offered(kind, msg.get("answers"), covers),
+                 detail=_line(msg.get("detail"), MAX_DETAIL), covers=covers, remote=remote)
     _OPEN[away.ask_id] = away
-    away.task = asyncio.create_task(_carry(away, _line(msg.get("detail"), MAX_DETAIL), keep))
+    away.task = asyncio.create_task(_carry(away, keep))
     return "asked"
 
 
-async def _carry(away: _Away, detail: str, keep: float) -> None:
+async def _carry(away: _Away, keep: float) -> None:
     """Put the question to the person, wait for the first answer, take it to the Mac."""
     answer = ""
     try:
@@ -229,7 +260,7 @@ async def _carry(away: _Away, detail: str, keep: float) -> None:
             # First, so the bell knows whether a phone has it already. Not for long: a deck that
             # can't reach Telegram still shows the question in its pages.
             with contextlib.suppress(Exception):
-                sent = await asyncio.wait_for(_telegram_send(away, detail, mac), TELEGRAM_WAIT_S)
+                sent = await asyncio.wait_for(_telegram_send(away, mac), TELEGRAM_WAIT_S)
         if away.over:
             return
         if not pages and not sent:
@@ -237,8 +268,8 @@ async def _carry(away: _Away, detail: str, keep: float) -> None:
             await _not_out(away.conn, away.mac_id, "no_channel")
             return
         questions = person_asks.check_questions({
-            "id": "answer", "question": away.title, "choices": [words for _id, words in ANSWERS[away.kind]],
-            "help": (detail + " " if detail else "") + _NOTE[away.kind].format(word)})
+            "id": "answer", "question": away.title, "choices": [words for _id, words in away.answers],
+            "help": _help(away, word)})
         # The buttons are the phone's ring for it: the Line doesn't send a plain message as well
         # (to Telegram or to WhatsApp). Away mode is the person's own word that they want these
         # on their phone, so quiet hours don't hold them back.
@@ -270,7 +301,7 @@ async def _carry(away: _Away, detail: str, keep: float) -> None:
             done = await person_asks.wait_answer(away.ask, person_asks.MAX_WAIT_S)
         if done.get("ok"):
             said = (done.get("answers") or {}).get("answer")
-            answer = next((aid for aid, words in ANSWERS[away.kind] if words == said), "")
+            answer = next((aid for aid, words in away.answers if words == said), "")
         elif done.get("declined"):
             answer = DECLINED[away.kind]
         if away.over:
@@ -371,7 +402,7 @@ def _telegram_ready(user_id: str) -> bool:
         return False
 
 
-async def _telegram_send(away: _Away, detail: str, mac: str) -> bool:
+async def _telegram_send(away: _Away, mac: str) -> bool:
     from captain_claw.flight_deck import telegram_shared
 
     chat = telegram_shared.owner_chat(away.owner)
@@ -379,10 +410,9 @@ async def _telegram_send(away: _Away, detail: str, mac: str) -> bool:
     if not chat or not token:
         return False
     word = _word(away.conn)
-    text = (f"💻 {away.title}\n" + (f"{detail}\n" if detail else "")
-            + f"\nYour {word} ({mac}) {_why(away)} {_NOTE[away.kind].format(word)}")
-    keys = [[{"text": words, "callback_data": f"{CALLBACK}:{away.ask_id}:{i}"}
-             for i, (_id, words) in enumerate(ANSWERS[away.kind])]]
+    text = f"💻 {away.title}\n{_help(away, word)}\n\nYour {word} ({mac}) {_why(away)}"
+    buttons = [{"text": words, "callback_data": f"{CALLBACK}:{away.ask_id}:{i}"} for i, (_id, words) in enumerate(away.answers)]
+    keys = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]      # two in a row: more are cut off on a phone
     data = await telegram_shared.call(token, "sendMessage", {
         "chat_id": int(chat), "text": text[:3900], "disable_web_page_preview": True,
         "reply_markup": {"inline_keyboard": keys}})
@@ -403,7 +433,7 @@ async def _telegram_close(away: _Away, answer: str) -> None:
     if not token:
         return
     if answer:
-        words = next((w for aid, w in ANSWERS[away.kind] if aid == answer), "")
+        words = next((w for aid, w in away.answers if aid == answer), "")
         tail = f"You answered: {words}." if away.via == "Telegram" else f"Answered in Flight Deck: {words}."
     elif away.over == "answered_here":
         tail = f"Answered at the {_word(away.conn)}."
@@ -455,7 +485,10 @@ async def telegram_pressed(cbq: dict, tg_user: str) -> str | None:
         return await is_over()
     if not away.message or message.get("message_id") != away.message:
         return await is_over()
-    _id, words = ANSWERS[away.kind][int(m.group(2))]
+    which = int(m.group(2))
+    if which >= len(away.answers):           # not a button this message has
+        return await is_over()
+    _id, words = away.answers[which]
     before, away.via = away.via, "Telegram"
     try:
         person_asks.answer(away.ask_id, away.owner, answers={"answer": words}, page=False)

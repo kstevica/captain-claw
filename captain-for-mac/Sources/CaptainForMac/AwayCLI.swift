@@ -105,8 +105,11 @@ enum AwayCLI {
             kept?.removePersistentDomain(forName: "captain-away-selftest-\(getpid())")
 
             // ── What can be answered from away ──
-            check("an app: only now, or not now — never a kept answer", AwayDesk.answers(.app).map(\.id) == ["not_now", "once"])
+            check("an app: only now, or not now", AwayDesk.answers(.app).map(\.id) == ["not_now", "once"])
             check("something that can't be taken back: once, or don't", AwayDesk.answers(.yes).map(\.id) == ["no", "yes"])
+            check("a question that says what a longer yes covers: for 30 minutes or always as well, never “Never”",
+                  AwayDesk.answers(.app, longer: true).map(\.id) == ["not_now", "once", "half_hour", "always"]
+                    && AwayDesk.answers(.yes, longer: true).map(\.id) == ["no", "yes", "half_hour", "always"])
 
             // ── The questions that went out ──
             var sent: [[String: Any]] = []
@@ -130,7 +133,7 @@ enum AwayCLI {
                     && (ask["keep"] as? Int) == 600 && id.hasPrefix("q_"), note: Probe.json(ask))
             desk.open(q, key: key, mark: "m1")
             check("asked again while it is open, it doesn't go out twice", sent.count == 1)
-            check("“Always” from away isn't an answer", !desk.answered(id: id, answer: "always", via: "Telegram") && desk.asks[key]?.answer == nil)
+            check("“Always” from away isn't an answer to a question that doesn't offer it", ask["covers"] == nil && !desk.answered(id: id, answer: "always", via: "Telegram") && desk.asks[key]?.answer == nil)
             check("neither is “Never”, nor a made-up one, nor an answer to a question nobody asked",
                   !desk.answered(id: id, answer: "never", via: "") && !desk.answered(id: id, answer: "yes", via: "") && !desk.answered(id: "q_other", answer: "once", via: ""))
             check("an answer nobody is waiting for is kept", desk.answered(id: id, answer: "once", via: "Telegram") && desk.asks[key]?.answer == "once")
@@ -168,6 +171,20 @@ enum AwayCLI {
             check("the deck's word that it doesn't have a question takes it off the list, with nothing sent back", desk.asks.count == 1 && sent.count == quiet)
             desk.forget()
             check("a replaced connection: nothing is out any more, nothing sent", desk.asks.isEmpty && sent.count == quiet)
+
+            // ── A longer yes, from away ──
+            sent = []
+            var wide = yes()
+            wide.covers = "“30 min” and “Always” cover every step in Mail."
+            desk.open(wide, key: "scout\nyes\nm3\nw\nt", mark: "m3")
+            let wideId = (sent.first?["id"] as? String) ?? ""
+            check("a question with a longer yes goes out with what it covers",
+                  (sent.first?["covers"] as? String) == wide.covers
+                    && ((sent.first?["answers"] as? [[String: String]]) ?? []).compactMap { $0["id"] } == ["no", "yes", "half_hour", "always"], note: Probe.json(sent.first ?? [:]))
+            let saidAt = clock
+            check("and takes it, but still no “Never”", !desk.answered(id: wideId, answer: "never", via: "") && desk.answered(id: wideId, answer: "half_hour", via: "Telegram"))
+            clock = clock.addingTimeInterval(300)
+            check("kept, it says when the person gave it", desk.take("scout\nyes\nm3\nw\nt")?.answer == "half_hour" && desk.lastAt == saidAt)
 
             // ── Which question is which ──
             let m1 = AwayAsker.mark(["action": "press", "app": "Mail", "find": "Send"])
@@ -329,6 +346,85 @@ enum AwayCLI {
                 person.next = [nil]
                 c = await code { try await gate.yes("open build.command", why: "opening that kind of file runs it", in: "Finder", window: "/tmp/build.command", onlyHere: true) }
                 check("so is one about a file that runs", c == "no_answer", note: c)
+
+                // ── A yes that lasts ──
+                var time = Date()
+                store.now = { time }
+                let send = HandsGate.Longer(key: HandsGate.stepKey(app: "com.apple.mail", site: "", why: "it says “send”"),
+                                            covers: "every step in Mail asked about for this same reason", words: "Steps asked about because it says “send”")
+                let erase = HandsGate.Longer(key: HandsGate.stepKey(app: "com.apple.mail", site: "", why: "it says “delete”"),
+                                             covers: "every step in Mail asked about for this same reason", words: "Steps asked about because it says “delete”")
+                @MainActor func press(_ g: HandsGate, _ l: HandsGate.Longer?, in bundle: String = "com.apple.mail", onlyHere: Bool = false) async -> String {
+                    await code { try await g.yes("press Send", why: "it says “send”", in: "Mail", bundle: bundle, onlyHere: onlyHere, longer: l) }
+                }
+                person.next = ["yes"]
+                c = await press(gate, send)
+                check("asked with a longer yes: “Allow this once” stays last, and the question says what the longer one covers",
+                      c == "" && person.asked.last?.answers.map(\.id) == ["no", "always", "half_hour", "yes"]
+                        && person.asked.last?.says.contains("cover every step in Mail asked about for this same reason, for Scout only") == true, note: person.asked.last?.says ?? "")
+                check("once is once: nothing is kept", store.lasting.isEmpty)
+                person.next = ["half_hour"]
+                c = await press(gate, send)
+                var n = person.asked.count
+                let c2 = await press(gate, send)
+                check("for 30 minutes: the same kind of step isn't asked about again, and the record says so",
+                      c == "" && c2 == "" && person.asked.count == n && store.log.last?.words.contains("Not asked (allowed until") == true, note: store.log.last?.words ?? "")
+                gate.inBatch = true
+                c = await press(gate, send)
+                gate.inBatch = false
+                check("it goes in a batch too", c == "" && person.asked.count == n)
+                person.next = ["no", "no"]
+                c = await press(gate, erase)
+                let moleAsker = ScriptAsker()
+                moleAsker.next = ["no"]
+                let mole = await press(HandsGate(store: store, agent: "mole", asker: moleAsker, decks: []), send)
+                check("another reason is asked about, and so is another agent", c == "refused" && person.asked.count == n + 1 && mole == "refused" && moleAsker.asked.count == 1)
+                time = time.addingTimeInterval(HandsStore.halfHour + 1)
+                n = person.asked.count
+                person.next = ["always"]
+                c = await press(gate, send)
+                check("after 30 minutes it is asked again", c == "" && person.asked.count == n + 1)
+                time = time.addingTimeInterval(86400 * 30)
+                c = await press(gate, send)
+                check("always: a month later it still isn't asked", c == "" && person.asked.count == n + 1 && store.lasting.count == 1 && store.lasting.first?.until == nil)
+                if let kept = store.lasting.first { store.forget(kept) }
+                person.next = ["no"]
+                c = await press(gate, send)
+                check("taken back in Settings: asked again", c == "refused" && person.asked.count == n + 2)
+                person.next = ["always", "always"]
+                c = await press(gate, send, in: "com.apple.Terminal")
+                let c3 = await press(gate, send, onlyHere: true)
+                check("an app that runs commands, and what is asked at the Mac only, have no longer yes — an answer the question didn't have is none",
+                      c == "no_answer" && c3 == "no_answer" && store.lasting.isEmpty && person.asked.suffix(2).allSatisfy { $0.answers.map(\.id) == ["no", "yes"] && $0.covers.isEmpty }, note: "\(c) \(c3)")
+                let cal = HandsGate.NeedAnswer(key: "com.apple.iCal", name: "Calendar")
+                person.next = ["half_hour"]
+                c = await code { try await gate.settle(cal) }
+                gate.once = []
+                let c4 = await code { try gate.admit(bundle: "com.apple.iCal", key: "com.apple.iCal", name: "Calendar") }
+                time = time.addingTimeInterval(HandsStore.halfHour + 1)
+                let c5 = await code { try gate.admit(bundle: "com.apple.iCal", key: "com.apple.iCal", name: "Calendar") }
+                check("an app for 30 minutes: also in the next task, and asked for again after that", c == "" && c4 == "" && c5 == "need_answer", note: "\(c) \(c4) \(c5)")
+                person.next = ["half_hour", "always"]
+                _ = await press(gate, send)
+                _ = await press(gate, erase)
+                store.stop("scout")
+                store.letAgain("scout")
+                check("stopping the agent ends what was allowed for 30 minutes, not what is always allowed", store.lasting.map(\.key) == [erase.key])
+                store.allow(LastingYes(agent: "scout", key: send.key, app: "Mail", words: "", until: time.addingTimeInterval(HandsStore.halfHour)))
+                time = time.addingTimeInterval(-7200)
+                check("the clock set back doesn't make 30 minutes longer", store.allowed("scout", send.key) == nil)
+                let shelf = UserDefaults(suiteName: "captain-lasting-selftest-\(getpid())")
+                let writes = HandsStore(defaults: shelf)
+                writes.allow(LastingYes(agent: "scout", key: "a", app: "Mail", words: "w", until: nil))
+                writes.allow(LastingYes(agent: "scout", key: "b", app: "Mail", words: "w", until: Date().addingTimeInterval(600)))
+                check("kept across a restart: always, and not the 30 minutes", writes.lasting.count == 2 && HandsStore(defaults: shelf).lasting.map(\.key) == ["a"])
+                shelf?.removePersistentDomain(forName: "captain-lasting-selftest-\(getpid())")
+                check("one site is one site: its host and an unusual port; two sites, or no page, are none",
+                      HandsGate.site(["https://Mail.example.com/a", "https://mail.example.com/b"]) == "mail.example.com" && HandsGate.site(["http://localhost:3000/"]) == "localhost:3000"
+                        && HandsGate.site(["https://a.example/", "https://b.example/"]) == nil && HandsGate.site(["about:blank"]) == nil && HandsGate.site([]) == nil)
+                store.now = { Date() }
+                for y in store.lasting { store.forget(y) }
+
                 store.setAway(false)
                 gate.remote = nil
                 person.next = [nil]

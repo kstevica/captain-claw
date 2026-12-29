@@ -261,9 +261,10 @@ Captures go to `vfs:screen-clips/<day>-<app>-<title>/` (`screen.md`, `selection.
 
 **What you are asked**
 
-- **App by app.** The first time an agent wants an app, a small window on the Mac asks "Let <agent> use <app>?": **Never**, **Only now** or **Always**. Only a click of your own mouse answers it; after 60 seconds without one, nothing is done. **Only now** ends with the run, or after 10 quiet minutes.
-- **A yes first** for anything that can't be taken back (send, delete, pay, install), each time: **Don't** or **Allow this once**.
-- **Apps that run commands**, such as Terminal, are always asked for one by one, with their own warning. **Terminal and scripting apps too** is on; turn it off and agents can't ask for them at all.
+- **App by app.** The first time an agent wants an app, a small window on the Mac asks "Let <agent> use <app>?": **Never**, **Only now**, **For 30 min** or **Always**. Only a click of your own mouse answers it; after 60 seconds without one, nothing is done. **Only now** ends with the run, or after 10 quiet minutes.
+- **A yes first** for anything that can't be taken back (send, delete, pay, install): **Don't**, **Allow this once**, **Allow for 30 min** or **Always allow**.
+- **What a longer yes covers** is written in the question: that agent, in that app (in a browser, on that site), for the same reason. For a copy of a file it is the other files in the same folder, never hidden ones or those in folders inside it. Everything else still asks. **Settings → Apps and record** lists these answers, with **Forget** beside each. Stopping the agent ends the 30 minutes too.
+- **Apps that run commands**, such as Terminal, are always asked for one by one, with their own warning. Steps in them that need a yes, and files that run when opened, can only be allowed once. **Terminal and scripting apps too** is on; turn it off and agents can't ask for them at all.
 
 **Two switches ask less.** Both are off until you turn them on in **Settings → Hands**.
 
@@ -287,7 +288,7 @@ Captures go to `vfs:screen-clips/<day>-<app>-<title>/` (`screen.md`, `selection.
 
 - **Press, fill, type, pick a menu command, scroll and zoom.** In an app that shares nothing about its controls, such as a canvas or a game, it reads a picture of the window and works by point.
 - **Drag and drop:** a slider, a card on a board, a window, or a file from your Mac into an app. A dropped file is a copy. Dropping onto Trash or a place that says Delete, or onto a web page, asks you first.
-- **Files, both ways.** What an agent sends lands in one folder (`~/Downloads/Captain`, or another you choose in Settings → Hands), never over a file that is there. What you put in that folder it can take without asking; for a file anywhere else you are asked each time, by name. Keys, sign-ins and system files are never passed, and a file can be 8 MB at most. **Agents can pass files** turns it off.
+- **Files, both ways.** What an agent sends lands in one folder (`~/Downloads/Captain`, or another you choose in Settings → Hands), never over a file that is there. What you put in that folder it can take without asking; for a file anywhere else you are asked, by name. Keys, sign-ins and system files are never passed, and a file can be 8 MB at most. **Agents can pass files** turns it off.
 - **A picture, when you ask for one.** Ask from any chat for a screenshot of a window on your Mac, and the picture comes with the answer, on Telegram and WhatsApp too. From Telegram, WhatsApp or the phone app that needs [away mode](#away-mode). The pictures an agent takes to find its way are not sent.
 - **Playbooks for 86 apps**: Finder, Mail, Numbers, the browsers, Word, Excel, Slack, Zoom, and for creative work Photoshop, Premiere Pro, DaVinci Resolve, Logic Pro, Blender and more. Each is a page of notes on how the app is laid out, so the agent needs fewer steps. They change no rule about what you are asked.
 - **A web page** in a window of Chrome, Edge or Brave goes to [Captain for Chrome](#captain-for-chrome) 0.14.0 or newer when that browser is connected: the agent gets the same address in a tab of its own, and your tab is left as it is.
@@ -313,7 +314,7 @@ Captures go to `vfs:screen-clips/<day>-<app>-<title>/` (`screen.md`, `selection.
 
 Turn it on at the Mac before you leave: **Settings → Away mode**. **Stays on for** is 1, 4, 8 or 24 hours, or until you turn it off (8 unless you change it). Such a task can then use the Mac, and every question it has also comes to you: the question dialog in Flight Deck, your bell, and your Telegram with buttons when it is linked to the deck's bot.
 
-- From away you can say **Only now** or **Not now** for an app, and **Allow this once** or **Don't** for a step that can't be taken back. **Always** and **Never** are said at the Mac.
+- From away you can say **Only now** or **Not now** for an app, and **Allow this once** or **Don't** for a step that can't be taken back. For both there is also **Allow for the next 30 min** and **Always allow**. **Never** is said at the Mac.
 - The first answer counts, at the Mac or from away. An answer that comes late, up to ten minutes after you were asked, is used once, for the very step you were shown; if the agent does anything else first, it asks again.
 - Apps that run commands are never used for a task that didn't start at the Mac.
 - A locked Mac still can't be worked. **Keep the display awake while it is on** (off by default) keeps it from locking by itself, and leaves it open to anyone who walks up to it.
@@ -374,7 +375,7 @@ Captain asks only your Flight Deck whether there is a newer version: when it sta
 2. Right-click its icon by the clock and choose **Settings…** → **Flight Deck**. Type the deck's address, press **Connect** and approve the code in the browser window that opens. The token sits in Windows' Credential Manager.
 3. Hold **Right Ctrl** alone for 3 seconds, or click the icon, to ask about what's on screen. Settings → **Trigger** changes the key (Right Ctrl, Right Shift or off) and the time.
 
-**Let agents work the PC.** Turn on **Agents can use this PC**, in the icon's right-click menu or in **Settings → Hands**. You are asked for each app (**Never**, **Only now**, **Always**) and before each step that can't be taken back (**Don't**, **Allow this once**), as on the Mac.
+**Let agents work the PC.** Turn on **Agents can use this PC**, in the icon's right-click menu or in **Settings → Hands**. You are asked for each app (**Never**, **Only now**, **For 30 min**, **Always**) and before each step that can't be taken back (**Don't**, **Allow this once**, **Allow for 30 min**, **Always allow**), as on the Mac. **Settings → Hands** lists the longer answers, with **Forget** beside each.
 
 - **To stop them:** your own click or key in the window pauses the agent. **Esc** twice, **Stop** on the window's label, **Stop agents** in the menu, or Connections → Browser stops it. **Let stopped agents work again** in the menu lets it back.
 - **Never worked:** password managers, Windows Settings, Windows Security, sign-in and administrator prompts, the Registry Editor, installers, the Control Panel pages about accounts and security, your Flight Deck's pages, and Captain's own windows.

@@ -9,13 +9,28 @@ import Foundation
 //   · app by app — Never / Only now / Always, asked in a window of this app;
 //   · never, whatever the answers: password managers, the system's own prompts
 //     and settings, this app's windows, the person's Flight Deck;
-//   · a yes before anything that can't be taken back (Risk.swift says which);
+//   · a yes before anything that can't be taken back (Risk.swift says which) —
+//     for that one step, for half an hour, or always: a longer yes covers one
+//     agent, one app and one reason, and is taken back in Settings;
 //   · the person's own input in the window pauses the agent;
 //   · Stop, which holds until the person lets the agent again.
 // The decisions are code in this app. No request can change them.
 
 extension Notification.Name {
     static let handsStopped = Notification.Name("captain.hands.stopped")
+}
+
+/// A yes that lasts: one agent, one kind of step (or one app), for half an hour or until the person takes it back.
+struct LastingYes: Codable, Equatable, Identifiable {
+    let agent: String
+    /// What it covers, exactly (`HandsGate.stepKey`, `copyKey`, `appKey`).
+    let key: String
+    /// The app or the folder, and what is allowed there, for the list in Settings.
+    let app: String
+    let words: String
+    /// Nil: always.
+    let until: Date?
+    var id: String { agent + "\n" + key }
 }
 
 /// What the person has decided, and what is going on now.
@@ -57,6 +72,12 @@ final class HandsStore: ObservableObject {
     @Published var filesFolder: String { didSet { d?.set(filesFolder, forKey: "handsFilesFolder") } }
     /// agent → app → "always" | "never". "Only now" is never kept.
     @Published var answers: [String: [String: String]] { didSet { d?.set(answers, forKey: "handsAnswers") } }
+    /// The longer answers. "Always" is kept; "for 30 min" is over when this app is.
+    @Published private(set) var lasting: [LastingYes] {
+        didSet { d?.set(try? JSONEncoder().encode(lasting.filter { $0.until == nil }), forKey: "handsLasting") }
+    }
+    /// The clock the longer answers go by (the self-test turns it by hand).
+    var now: () -> Date = { Date() }
     /// app → its name, for the list in Settings.
     @Published var names: [String: String] { didSet { d?.set(names, forKey: "handsAppNames") } }
     /// Agents the person stopped: nothing of theirs runs until "Let it again".
@@ -87,6 +108,7 @@ final class HandsStore: ObservableObject {
         files = (defaults?.object(forKey: "handsFiles") as? Bool) ?? true
         filesFolder = defaults?.string(forKey: "handsFilesFolder") ?? HandsStore.usualFilesFolder
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]
+        lasting = defaults?.data(forKey: "handsLasting").flatMap { try? JSONDecoder().decode([LastingYes].self, from: $0) } ?? []
         names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
         stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
         agentNames = (defaults?.dictionary(forKey: "handsAgentNames") as? [String: String]) ?? [:]
@@ -126,8 +148,31 @@ final class HandsStore: ObservableObject {
         if answer != nil { names[app] = name }
     }
 
+    // ── A yes that lasts ──
+
+    static let halfHour: TimeInterval = 1800
+
+    /// Does it still hold? (One that ends later than half an hour from now is from before the clock was set back.)
+    func holds(_ y: LastingYes) -> Bool {
+        guard let until = y.until else { return true }
+        let left = until.timeIntervalSince(now())
+        return left > 0 && left <= Self.halfHour
+    }
+
+    func allowed(_ agent: String, _ key: String) -> LastingYes? {
+        lasting.first { $0.agent == agent && $0.key == key && holds($0) }
+    }
+
+    func allow(_ y: LastingYes) {
+        lasting = lasting.filter { holds($0) && !($0.agent == y.agent && $0.key == y.key) } + [y]
+    }
+
+    func forget(_ y: LastingYes) { lasting.removeAll { $0.agent == y.agent && $0.key == y.key } }
+
     func stop(_ agent: String) {
         if !stopped.contains(agent) { stopped.append(agent) }
+        // Stopped: what was allowed "for 30 min" is over. "Always" stays, as it does for an app.
+        if lasting.contains(where: { $0.agent == agent && $0.until != nil }) { lasting.removeAll { $0.agent == agent && $0.until != nil } }
         if working?.agent == agent { working = nil }
         note(agent, "", "Stopped by the person.", refused: true)
         NotificationCenter.default.post(name: .handsStopped, object: agent)
@@ -267,7 +312,12 @@ struct AskRequest {
     let detail: String
     /// The first is the one that changes nothing.
     let answers: [Answer]
+    /// What a longer yes covers, in a sentence ("": this question has none — from away, for an app that runs commands).
+    var covers = ""
     let timeout: Double
+
+    /// The words under the title.
+    var says: String { covers.isEmpty ? detail : detail + " " + covers }
 }
 
 /// Where a question to the person goes. At the Mac it is a window of this app
@@ -290,6 +340,15 @@ final class HandsGate {
     }
 
     enum Use { case read, act, keys }
+
+    /// What a longer yes to a step covers.
+    struct Longer {
+        let key: String
+        /// "every step in Mail asked about for this same reason"
+        let covers: String
+        /// The same for the list in Settings, where the reason isn't beside it.
+        let words: String
+    }
 
     let store: HandsStore
     /// The agent's id: what the person's answers are kept by.
@@ -402,7 +461,7 @@ final class HandsGate {
         case "always": return
         case "never": throw Fail("not_allowed", "The person doesn't let \(who) use \(name) on this Mac.")
         default:
-            if once.contains(key) { return }
+            if once.contains(key) || store.allowed(agent, Self.appKey(key)) != nil { return }
             if anyApp(bundle) {
                 if waved.insert(key).inserted { store.note(agent, name, "Uses \(name) without asking: any app is allowed (Settings › Hands).") }
                 return
@@ -427,7 +486,7 @@ final class HandsGate {
         switch store.answer(agent, key) {
         case "always": return true
         case "never": return false
-        default: return once.contains(key) || anyApp(app.bundleIdentifier ?? "")
+        default: return once.contains(key) || store.allowed(agent, Self.appKey(key)) != nil || anyApp(app.bundleIdentifier ?? "")
         }
     }
 
@@ -437,22 +496,75 @@ final class HandsGate {
         if NeverList.terminals.contains(key) {
             return "\(name) runs commands. It could read what is there and type and run anything you can run in it, without asking you before each command."
         }
-        return "It could read what is in \(name)'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes each time."
+        return "It could read what is in \(name)'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes."
+    }
+
+    // ── A yes that lasts: what it covers ──
+
+    static func appKey(_ key: String) -> String { "app\n" + key }
+    static func stepKey(app: String, site: String, why: String) -> String { ["step", app, site, why].joined(separator: "\n") }
+    static func copyKey(_ folder: String) -> String { "copy\n" + folder }
+
+    /// The end of the sentence that says what a longer yes covers.
+    static let takenBack = "until you take it back in Captain for Mac › Settings › Apps and record."
+
+    /// The site a browser's window shows: its host, and its port when it isn't the usual one. Nil: no page, or pages of several sites.
+    static func site(_ addresses: [String]) -> String? {
+        let hosts = Set(addresses.filter(isWeb).compactMap { a -> String? in
+            guard let u = URL(string: a), let host = u.host?.lowercased(), !host.isEmpty else { return nil }
+            guard let port = u.port, port != (u.scheme?.lowercased() == "https" ? 443 : 80) else { return host }
+            return "\(host):\(port)"
+        })
+        return hosts.count == 1 ? hosts.first : nil
+    }
+
+    /// What a longer yes to a step in this window covers: this app — in a browser, this one site — and this one
+    /// reason to ask. Nil when that can't be told: then it is allowed once at most.
+    func longer(_ why: String, _ app: NSRunningApplication, _ win: AXUIElement?, name: String) -> Longer? {
+        var site = ""
+        if isBrowser(app) {
+            guard let win, let shown = Self.site(addresses(win)) else { return nil }
+            site = shown
+        }
+        let place = name + (site.isEmpty ? "" : " on \(site)")
+        return Longer(key: Self.stepKey(app: Self.key(app), site: site, why: why),
+                      covers: "every step in \(place) asked about for this same reason",
+                      words: "Steps\(site.isEmpty ? "" : " on \(site)") asked about because \(why)")
+    }
+
+    /// Until when "for 30 min" holds: from when the person said it, which from away can be before it is used.
+    private var halfHourOn: Date {
+        let from = (asker as? AwayAsker)?.answeredAt ?? store.now()
+        return min(from, store.now()).addingTimeInterval(HandsStore.halfHour)
+    }
+
+    static func clock(_ d: Date) -> String { d.formatted(date: .omitted, time: .shortened) }
+    static func howLong(_ until: Date?) -> String {
+        guard let until else { return "always" }
+        return "until " + clock(until)
     }
 
     /// Ask the person about an app, and keep what they said.
     func settle(_ need: NeedAnswer) async throws {
-        (asker as? AwayAsker)?.about(need.name, target: need.key, onlyHere: NeverList.terminals.contains(need.key))
+        let runs = NeverList.terminals.contains(need.key)
+        (asker as? AwayAsker)?.about(need.name, target: need.key, onlyHere: runs)
         let a = await asker.ask(AskRequest(
             kind: .app, agent: agent, title: "Let \(who) use \(need.name)?",
             detail: Self.appDetail(need.name, key: need.key),
-            answers: [.init(id: "never", title: "Never"), .init(id: "once", title: "Only now"), .init(id: "always", title: "Always")],
+            answers: [.init(id: "never", title: "Never"), .init(id: "once", title: "Only now"),
+                      .init(id: "half_hour", title: "For 30 min"), .init(id: "always", title: "Always")],
+            // An app that runs commands: a longer yes is said at the Mac only.
+            covers: runs ? "" : "“30 min” and “Always” hold in \(who)'s later tasks too, \(Self.takenBack)",
             timeout: askTimeout))
         try general()
         switch a {
         case "always":
             store.set(agent, need.key, name: need.name, "always")
             store.note(agent, need.name, "The person lets it use \(need.name), always.")
+        case "half_hour":
+            let until = halfHourOn
+            store.allow(LastingYes(agent: agent, key: Self.appKey(need.key), app: need.name, words: "Use the app", until: until))
+            store.note(agent, need.name, "The person lets it use \(need.name) until \(Self.clock(until)).")
         case "once":
             once.insert(need.key)
             store.note(agent, need.name, "The person lets it use \(need.name), only now.")
@@ -631,8 +743,17 @@ final class HandsGate {
     }
 
     /// *always*: asked whatever is switched off (a file that leaves this Mac).
+    /// *longer*: what a yes for 30 minutes, or for always, covers (nil: allowed once at most). What is asked at the
+    /// Mac only, and any step in an app that runs commands, never has one.
     func yes(_ what: String, why: String, in app: String, bundle: String = "", window: String = "", onlyHere: Bool = false,
-             always: Bool = false) async throws {
+             always: Bool = false, longer: Longer? = nil) async throws {
+        let longer = onlyHere || NeverList.terminals.contains(bundle) ? nil : longer
+        if let longer, let given = store.allowed(agent, longer.key) {
+            // The person's own answer to this very thing, so it holds for a task from elsewhere and in a batch too.
+            let how = Self.howLong(given.until)
+            store.note(agent, app, "Not asked (allowed \(how)): it went on to \(what) — \(why).")
+            return
+        }
         if !always, goesUnasked(onlyHere: onlyHere) {
             // What would have been asked is written down instead: the person can read what went without their yes.
             store.note(agent, app, "Not asked (asking is switched off): it went on to \(what) — \(why).")
@@ -642,15 +763,32 @@ final class HandsGate {
             throw Fail("alone", "To \(what) in \(app) needs the person's yes (\(why)), and such a step is never inside a batch. Send it on its own.")
         }
         store.note(agent, app, "Asked the person: may it \(what)?")
+        // "Allow this once" keeps its place at the end, where it is when there is no longer yes.
+        var answers: [AskRequest.Answer] = [AskRequest.Answer(id: "no", title: "Don't")]
+        var covers = ""
+        if let longer {
+            answers.append(AskRequest.Answer(id: "always", title: "Always allow"))
+            answers.append(AskRequest.Answer(id: "half_hour", title: "Allow for 30 min"))
+            covers = "“30 min” and “Always” cover \(longer.covers), for \(who) only, \(Self.takenBack)"
+        }
+        answers.append(AskRequest.Answer(id: "yes", title: "Allow this once"))
         (asker as? AwayAsker)?.about(app, target: bundle + "\n" + window, onlyHere: onlyHere || NeverList.terminals.contains(bundle))
         let a = await asker.ask(AskRequest(
             kind: .yes, agent: agent, title: "\(who) wants to \(what) in \(app)",
             detail: "It asks first because \(why), and that may not be something you can take back.",
-            answers: [.init(id: "no", title: "Don't"), .init(id: "yes", title: "Allow this once")],
+            answers: answers, covers: covers,
             timeout: askTimeout))
         try general()
-        switch a {
+        // An answer the question didn't have is no answer.
+        let lasts = a == "always" || a == "half_hour"
+        switch lasts && longer == nil ? nil : a {
         case "yes": store.note(agent, app, "The person said yes.")
+        case "half_hour", "always":
+            guard let longer else { break }
+            let until: Date? = a == "always" ? nil : halfHourOn
+            store.allow(LastingYes(agent: agent, key: longer.key, app: app, words: longer.words, until: until))
+            let how = Self.howLong(until)
+            store.note(agent, app, "The person said yes, \(how): \(longer.covers).")
         case "no":
             store.note(agent, app, "The person said no.", refused: true)
             throw Fail("refused", "The person said no: \(who) may not \(what) in \(app).")

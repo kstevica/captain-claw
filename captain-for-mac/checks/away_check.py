@@ -224,7 +224,7 @@ async def main(binary: str) -> int:
         q = (await until(asks, 10) or [None])[0]
         check("“Send” needs a yes: with nobody at the Mac the question reaches the person in Flight Deck",
               bool(q) and q["title"].startswith("Your Mac") and "Send" in q["questions"][0]["question"]
-              and q["questions"][0]["choices"] == ["Don't", "Allow this once"] and sent() == n, json.dumps(q)[:300] if q else "no question")
+              and q["questions"][0]["choices"] == ["Don't", "Allow this once", "Allow for the next 30 min", "Always allow"] and sent() == n, json.dumps(q)[:300] if q else "no question")
         if q:
             await answer(q, "Allow this once")
         out = await going

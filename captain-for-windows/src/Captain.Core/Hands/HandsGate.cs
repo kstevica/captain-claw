@@ -4,7 +4,8 @@
 //   · app by app: Never / Only now / Always, asked in a window of this app;
 //   · never, whatever the answers: password managers, Windows' own prompts and settings, this app's windows, the
 //     person's Flight Deck;
-//   · a yes before anything that can't be taken back (Risk.cs says which), never inside a batch;
+//   · a yes before anything that can't be taken back (Risk.cs says which), never inside a batch: for that one step, for
+//     half an hour, or always. A longer yes covers one agent, one app and one reason, and is taken back in Settings;
 //   · a task that didn't start at the PC only in away mode, and its questions also on the person's phone (Away.cs);
 //   · the person's own input in the window pauses the agent;
 //   · Stop, which holds until the person lets the agent again.
@@ -44,8 +45,17 @@ public sealed class NeedAnswer : Exception
 
 public sealed record AskAnswer(string Id, string Title);
 
-/// A question to the person. The first answer is the one that changes nothing.
-public sealed record AskRequest(string Kind, string Agent, string Title, string Detail, AskAnswer[] Answers, double Timeout);
+/// A question to the person. The first answer is the one that changes nothing. *Covers*: what a longer yes covers, in a
+/// sentence ("": this question has none — from away, for an app that runs commands).
+public sealed record AskRequest(string Kind, string Agent, string Title, string Detail, AskAnswer[] Answers, double Timeout, string Covers = "")
+{
+    /// The words under the title.
+    public string Says => Covers.Length == 0 ? Detail : Detail + " " + Covers;
+}
+
+/// What a longer yes to a step covers. *Covers*: "every step in Mail asked about for this same reason"; *Words*: the
+/// same for the list in Settings, where the reason isn't beside it.
+public sealed record Longer(string Key, string Covers, string Words);
 
 /// Where a question to the person goes. At the PC it is a window of this app that only real mouse input answers.
 public interface IAsker
@@ -96,6 +106,9 @@ public sealed class HandsGate
     public IntPtr WorkingWindow { get; private set; }
     public int WorkingPid { get; private set; }
     public string WorkingName { get; private set; } = "";
+    /// The site the browser window entered last shows; "" for an app that isn't a browser, null for a browser whose
+    /// page can't be told.
+    public string? WorkingSite { get; private set; } = "";
     public DateTime LastUse { get; private set; } = DateTime.MinValue;
 
     /// The frame goes on a window (and is refreshed), and comes off.
@@ -122,7 +135,7 @@ public sealed class HandsGate
     /// What an agent is told of an app that runs commands, under the question's title.
     public static string AppDetail(string name, bool runsCommands) => runsCommands
         ? $"{name} runs commands. It could read what is there and type and run anything you can run in it, without asking you before each command."
-        : $"It could read what is in {name}'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes each time.";
+        : $"It could read what is in {name}'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes.";
 
     // ── Before anything ──
 
@@ -153,6 +166,7 @@ public sealed class HandsGate
             case "never": throw new Fail("not_allowed", $"The person doesn't let {Who} use {app.Name} on this PC.");
         }
         lock (Once) if (Once.Contains(key)) return;
+        if (Store.Allowed(Agent, AppKey(key)) != null) return;
         if (AnyApp(app))
         {
             bool first;
@@ -177,7 +191,8 @@ public sealed class HandsGate
             case "always": return true;
             case "never": return false;
         }
-        lock (Once) return Once.Contains(key) || AnyApp(app);
+        lock (Once) if (Once.Contains(key)) return true;
+        return Store.Allowed(Agent, AppKey(key)) != null || AnyApp(app);
     }
 
     /// Why the person may be answering on their Flight Deck rather than at the PC.
@@ -198,19 +213,63 @@ public sealed class HandsGate
     bool WentOut => (Asker as AwayAsker)?.WentOut == true;
     bool Remotely => (Asker as AwayAsker)?.Remotely == true;
 
+    // ── A yes that lasts: what it covers ──
+
+    public static string AppKey(string key) => "app\n" + key;
+    public static string StepKey(string app, string site, string why) => string.Join("\n", "step", app, site, why);
+    public static string CopyKey(string folder) => "copy\n" + folder.ToLowerInvariant();
+
+    /// The end of the sentence that says what a longer yes covers.
+    public const string TakenBack = "until you take it back in Captain for Windows › Settings › Hands.";
+
+    /// The site a browser's window shows: its host, and its port when it isn't the usual one. Null: no page, or pages
+    /// of several sites.
+    public static string? Site(IEnumerable<string> addresses)
+    {
+        var hosts = addresses.Where(IsWeb).Select(a => new Uri(a.Trim()))
+            .Select(u => u.Host.ToLowerInvariant() + (u.IsDefaultPort ? "" : $":{u.Port}")).Distinct().Take(2).ToList();
+        return hosts.Count == 1 && hosts[0].Length > 0 ? hosts[0] : null;
+    }
+
+    /// What a longer yes to a step in the window just entered covers: this app (in a browser, this one site) and this
+    /// one reason to ask. Null when that can't be told: then it is allowed once at most.
+    public Longer? LongerStep(string why, string app, string key)
+    {
+        if (WorkingSite is not { } site || key.Length == 0) return null;
+        var on = site.Length == 0 ? "" : $" on {site}";
+        return new Longer(StepKey(key, site, why), $"every step in {app}{on} asked about for this same reason", $"Steps{on} asked about because {why}");
+    }
+
+    /// Until when "for 30 min" holds: from when the person said it, which from away can be before it is used.
+    DateTime HalfHourOn()
+    {
+        var now = Store.Now();
+        var from = (Asker as AwayAsker)?.AnsweredAt ?? now;
+        return (from < now ? from : now) + HandsStore.HalfHour;
+    }
+
+    public static string Clock(DateTime utc) => utc.ToLocalTime().ToString("t");
+
     /// Ask the person about an app, and keep what they said.
     public async Task Settle(NeedAnswer need)
     {
         var runs = NeverList.Terminals.Contains(need.Exe);
         (Asker as AwayAsker)?.About(need.Name, need.Key, onlyHere: runs);
         var a = await Asker.Ask(new AskRequest("app", Agent, $"Let {Who} use {need.Name}?", AppDetail(need.Name, runs),
-            new[] { new AskAnswer("never", "Never"), new AskAnswer("once", "Only now"), new AskAnswer("always", "Always") }, AskTimeout));
+            new[] { new AskAnswer("never", "Never"), new AskAnswer("once", "Only now"), new AskAnswer("half_hour", "For 30 min"), new AskAnswer("always", "Always") },
+            // An app that runs commands: a longer yes is said at the PC only.
+            AskTimeout, runs ? "" : $"“30 min” and “Always” hold in {Who}'s later tasks too, {TakenBack}"));
         General();
         switch (a)
         {
             case "always":
                 Store.Set(Agent, need.Key, need.Name, "always");
                 Store.Note(Agent, need.Name, $"The person lets it use {need.Name}, always.");
+                break;
+            case "half_hour":
+                var until = HalfHourOn();
+                Store.Allow(new LastingYes(Agent, AppKey(need.Key), need.Name, "Use the app", until));
+                Store.Note(Agent, need.Name, $"The person lets it use {need.Name} until {Clock(until)}.");
                 break;
             case "once":
                 lock (Once) Once.Add(need.Key);
@@ -271,6 +330,7 @@ public sealed class HandsGate
         WorkingWindow = window;
         WorkingPid = pid;
         WorkingName = appName;
+        WorkingSite = browser ? Site(urls) : "";
         LastUse = DateTime.Now;
         Store.Working = new Working(Agent, appName, Paused);
         Entered?.Invoke(this);
@@ -318,10 +378,20 @@ public sealed class HandsGate
 
     /// *what*: "press button “Send”"; *why*: "it says “send”". *key* and *window* say where the step lands (a kept
     /// answer from away is for that app and window only); *onlyHere*: a question that never leaves the PC, away mode
-    /// or not. *always*: asked whatever is switched off.
+    /// or not. *always*: asked whatever is switched off. *longer*: what a yes for 30 minutes, or for always, covers
+    /// (null: allowed once at most). What is asked at the PC only, and any step in an app that runs commands, never has
+    /// one.
     public async Task Yes(string what, string why, string app, string key = "", string window = "", bool onlyHere = false,
-        bool always = false)
+        bool always = false, Longer? longer = null)
     {
+        var runs = NeverList.Terminals.Contains(Path.GetFileName(key));
+        if (onlyHere || runs) longer = null;
+        if (longer != null && Store.Allowed(Agent, longer.Key) is { } given)
+        {
+            // The person's own answer to this very thing, so it holds for a task from elsewhere and in a batch too.
+            Store.Note(Agent, app, $"Not asked ({(given.Until is { } end ? $"allowed until {Clock(end)}" : "always allowed")}): it went on to {what} — {why}.");
+            return;
+        }
         if (!always && GoesUnasked(onlyHere))
         {
             // What would have been asked is written down instead: the person can read what went without their yes.
@@ -331,13 +401,23 @@ public sealed class HandsGate
         if (InBatch)
             throw new Fail("alone", $"To {what} in {app} needs the person's yes ({why}), and such a step is never inside a batch. Send it on its own.");
         Store.Note(Agent, app, $"Asked the person: may it {what}?");
-        (Asker as AwayAsker)?.About(app, key + "\n" + window, onlyHere || NeverList.Terminals.Contains(Path.GetFileName(key)));
+        (Asker as AwayAsker)?.About(app, key + "\n" + window, onlyHere || runs);
+        // "Allow this once" keeps its place at the end, where it is when there is no longer yes.
+        var answers = longer == null
+            ? new[] { new AskAnswer("no", "Don't"), new AskAnswer("yes", "Allow this once") }
+            : new[] { new AskAnswer("no", "Don't"), new AskAnswer("always", "Always allow"), new AskAnswer("half_hour", "Allow for 30 min"), new AskAnswer("yes", "Allow this once") };
         var a = await Asker.Ask(new AskRequest("yes", Agent, $"{Who} wants to {what} in {app}",
             $"It asks first because {why}, and that may not be something you can take back.",
-            new[] { new AskAnswer("no", "Don't"), new AskAnswer("yes", "Allow this once") }, AskTimeout));
+            answers, AskTimeout, longer == null ? "" : $"“30 min” and “Always” cover {longer.Covers}, for {Who} only, {TakenBack}"));
         General();
         switch (a)
         {
+            // (An answer the question didn't have is no answer.)
+            case "half_hour" or "always" when longer != null:
+                DateTime? until = a == "always" ? null : HalfHourOn();
+                Store.Allow(new LastingYes(Agent, longer.Key, app, longer.Words, until));
+                Store.Note(Agent, app, $"The person said yes, {(until is { } u ? $"until {Clock(u)}" : "always")}: {longer.Covers}.");
+                break;
             case "yes":
                 Store.Note(Agent, app, "The person said yes.");
                 break;

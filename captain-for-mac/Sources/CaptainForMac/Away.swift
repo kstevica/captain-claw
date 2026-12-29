@@ -13,9 +13,11 @@ import IOKit.pwr_mgt
 // phone, and the first answer counts: the click here, or the answer from there.
 //
 // What an answer from away can and can't do is decided here, not on the deck:
-//   - an app: "Only now" or "Not now". "Always" and "Never" are kept answers,
-//     and those are given at the Mac.
+//   - an app: "Only now" or "Not now". "Never" is given at the Mac.
 //   - something that can't be taken back: "Allow this once" or "Don't".
+//   - either of them for the next 30 minutes, or always, when the question says
+//     what that covers (AskRequest.covers). An app that runs commands, and what
+//     is asked at the Mac only, don't: they are allowed once at most from away.
 //   - what is never an agent's stays never; apps that run commands are not
 //     used at all for a task that didn't start at the Mac, and a question
 //     about one never leaves the Mac.
@@ -42,7 +44,10 @@ final class AwayDesk {
         /// The request that asked it (AwayAsker.mark): only that request, sent again, may use its answer.
         let mark: String
         let at: Date
+        /// It can also be answered with a yes that lasts.
+        var longer = false
         var answer: String?
+        var answeredAt = Date.distantPast
         var via = ""
         var waiter: ((String) -> Void)?
         /// The deck said it has put it to the person (not just that we sent it).
@@ -57,11 +62,17 @@ final class AwayDesk {
     private(set) var asks: [String: Asked] = [:]      // by the question's key (AwayAsker.key)
 
     /// What can be answered from away.
-    static func answers(_ kind: AskRequest.Kind) -> [AskRequest.Answer] {
+    static func answers(_ kind: AskRequest.Kind, longer: Bool = false) -> [AskRequest.Answer] {
+        var all: [AskRequest.Answer]
         switch kind {
-        case .app: return [.init(id: "not_now", title: "Not now"), .init(id: "once", title: "Only now")]
-        case .yes: return [.init(id: "no", title: "Don't"), .init(id: "yes", title: "Allow this once")]
+        case .app: all = [.init(id: "not_now", title: "Not now"), .init(id: "once", title: "Only now")]
+        case .yes: all = [.init(id: "no", title: "Don't"), .init(id: "yes", title: "Allow this once")]
         }
+        if longer {
+            all.append(AskRequest.Answer(id: "half_hour", title: "Allow for the next 30 min"))
+            all.append(AskRequest.Answer(id: "always", title: "Always allow"))
+        }
+        return all
     }
 
     /// The answer that came for this question since it was asked (used once), if any.
@@ -69,6 +80,7 @@ final class AwayDesk {
         sweep()
         guard let a = asks[key], let answer = a.answer else { return nil }
         asks[key] = nil
+        lastAt = a.answeredAt
         send?(["type": "ask_over", "id": a.id, "why": "used"])
         return (answer, a.via)
     }
@@ -78,10 +90,13 @@ final class AwayDesk {
         sweep()
         guard asks[key] == nil else { return }
         let id = "q_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(20)
-        asks[key] = Asked(id: String(id), agent: r.agent, kind: r.kind, mark: mark, at: now())
-        send?(["type": "ask", "id": String(id), "agent": r.agent, "kind": r.kind == .app ? "app" : "yes",
-               "title": r.title, "detail": r.detail, "keep": Int(Self.keep),
-               "answers": Self.answers(r.kind).map { ["id": $0.id, "title": $0.title] }])
+        let longer = !r.covers.isEmpty
+        asks[key] = Asked(id: String(id), agent: r.agent, kind: r.kind, mark: mark, at: now(), longer: longer)
+        var ask: [String: Any] = ["type": "ask", "id": String(id), "agent": r.agent, "kind": r.kind == .app ? "app" : "yes",
+                                  "title": r.title, "detail": r.detail, "keep": Int(Self.keep),
+                                  "answers": Self.answers(r.kind, longer: longer).map { ["id": $0.id, "title": $0.title] }]
+        if longer { ask["covers"] = r.covers }
+        send?(ask)
     }
 
     /// Somebody is waiting for this question's answer right now.
@@ -93,22 +108,26 @@ final class AwayDesk {
     func answered(id: String, answer: String, via: String) -> Bool {
         sweep()
         guard let (key, a) = asks.first(where: { $0.value.id == id }), a.answer == nil,
-              Self.answers(a.kind).contains(where: { $0.id == answer }) else { return false }
+              Self.answers(a.kind, longer: a.longer).contains(where: { $0.id == answer }) else { return false }
         let via = String(via.prefix(40))
         if let waiter = a.waiter {
             asks[key] = nil
             send?(["type": "ask_over", "id": id, "why": "answered"])
             lastVia = via
+            lastAt = now()
             waiter(answer)
         } else {
             asks[key]?.answer = answer
             asks[key]?.via = via
+            asks[key]?.answeredAt = now()
         }
         return true
     }
 
     /// Where the answer just handed to a waiter came from (read right after).
     private(set) var lastVia = ""
+    /// When the person gave the answer last handed out (kept, it can be minutes before it is used).
+    private(set) var lastAt = Date.distantPast
 
     /// Settled on the Mac, or no longer wanted: the phone's copy is taken back.
     func close(_ key: String, why: String) {
@@ -161,6 +180,8 @@ final class AwayAsker: Asker {
     private(set) var onlyHere = false
     /// The last question is out on the person's phone as well (and may still be answered there).
     private(set) var wentOut = false
+    /// When the last question was answered, if it was from away ("for 30 min" counts from then).
+    private(set) var answeredAt: Date?
     /// The request being run for the agent now, as a fingerprint of its action and arguments.
     private(set) var mark = ""
 
@@ -200,10 +221,12 @@ final class AwayAsker: Asker {
 
     func ask(_ r: AskRequest) async -> String? {
         wentOut = false
+        answeredAt = nil
         guard store.away, !onlyHere, desk.reaches() else { return await inner.ask(r) }
         let key = key(r)
         let app = app
         if let kept = desk.take(key) {
+            answeredAt = desk.lastAt
             store.note(r.agent, app, "The person answered from away\(Self.by(kept.via)).")
             return kept.answer
         }
@@ -214,6 +237,7 @@ final class AwayAsker: Asker {
                 let first = First(c)
                 desk.wait(key) { a in
                     guard first.settle(a) else { return }
+                    self.answeredAt = self.desk.lastAt
                     self.store.note(r.agent, app, "The person answered from away\(Self.by(self.desk.lastVia)).")
                     self.inner.cancel()
                 }

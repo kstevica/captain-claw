@@ -225,6 +225,163 @@ public class GateTests
         Assert.Equal(3, asker.Asked.Count);
     }
 
+    static readonly Longer Send = new(HandsGate.StepKey("olk.exe", "", "it says “send”"), "every step in Mail asked about for this same reason", "Steps asked about because it says “send”");
+
+    static Task Press(HandsGate g, Longer? longer, string key = "olk.exe", bool onlyHere = false, bool always = false) =>
+        g.Yes("press button “Send”", "it says “send”", "Mail", key, "Draft", onlyHere, always, longer);
+
+    [Fact]
+    public async Task A_yes_for_30_minutes_or_always_covers_one_agent_one_app_and_one_reason()
+    {
+        var (g, store, asker) = Make();
+        var time = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        store.Now = () => time;
+        asker.Next.Enqueue("half_hour");
+        await Press(g, Send);
+        // "Allow this once" stays last, where a hand looks for it; the question says what the longer yes covers.
+        Assert.Equal(new[] { "no", "always", "half_hour", "yes" }, asker.Asked[0].Answers.Select(x => x.Id));
+        Assert.Contains("cover every step in Mail asked about for this same reason, for scout only", asker.Asked[0].Says);
+        await Press(g, Send, always: true);
+        g.InBatch = true;
+        g.Remote = "Telegram";
+        await Press(g, Send);
+        g.InBatch = false;
+        g.Remote = null;
+        Assert.Single(asker.Asked);
+        Assert.Contains(store.Log, l => l.Words.StartsWith("Not asked (allowed until"));
+        // Another reason, another app, another agent: asked.
+        foreach (var other in new[] { Send with { Key = HandsGate.StepKey("olk.exe", "", "it says “delete”") }, Send with { Key = HandsGate.StepKey("teams.exe", "", "it says “send”") } })
+        {
+            asker.Next.Enqueue("no");
+            Assert.Equal("refused", (await Assert.ThrowsAsync<Fail>(() => Press(g, other))).Code);
+        }
+        var mole = new Script();
+        Assert.Equal("no_answer", (await Assert.ThrowsAsync<Fail>(() => Press(new HandsGate(store, "mole", mole), Send))).Code);
+        Assert.Single(mole.Asked);
+        // Half an hour later it is asked again; "always" holds until it is taken back.
+        time = time.AddMinutes(31);
+        asker.Next.Enqueue("always");
+        await Press(g, Send);
+        Assert.Equal(4, asker.Asked.Count);
+        time = time.AddDays(30);
+        await Press(g, Send);
+        Assert.Equal(4, asker.Asked.Count);
+        store.Forget(Assert.Single(store.LastingNow()));
+        asker.Next.Enqueue("no");
+        await Assert.ThrowsAsync<Fail>(() => Press(g, Send));
+        Assert.Equal(5, asker.Asked.Count);
+    }
+
+    [Fact]
+    public async Task What_runs_commands_or_is_asked_at_the_pc_only_is_allowed_once_at_most()
+    {
+        var (g, store, asker) = Make();
+        foreach (var (key, onlyHere) in new[] { ("pwsh.exe", false), ("explorer.exe", true) })
+        {
+            asker.Next.Enqueue("always");
+            // An answer the question didn't have is none.
+            Assert.Equal("no_answer", (await Assert.ThrowsAsync<Fail>(() => Press(g, Send, key, onlyHere))).Code);
+            Assert.Equal(new[] { "no", "yes" }, asker.Asked[^1].Answers.Select(x => x.Id));
+            Assert.Equal("", asker.Asked[^1].Covers);
+        }
+        Assert.Empty(store.LastingNow());
+        // Whether an agent may use such an app can be said for longer, but only at the PC: nothing about it goes out.
+        await Assert.ThrowsAsync<Fail>(() => g.Settle(new NeedAnswer("pwsh.exe", "PowerShell", "pwsh.exe")));
+        Assert.Equal("", asker.Asked[^1].Covers);
+    }
+
+    [Fact]
+    public async Task An_app_for_30_minutes_holds_in_the_next_task_and_a_stop_ends_it()
+    {
+        var (g, store, asker) = Make();
+        var time = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        store.Now = () => time;
+        var need = new NeedAnswer("notepad.exe", "Notepad", "notepad.exe");
+        asker.Next.Enqueue("half_hour");
+        await g.Settle(need);
+        var next = new HandsGate(store, "scout", asker);
+        next.Admit(Notepad, "notepad.exe");
+        Assert.True(next.MayList(Notepad, "notepad.exe"));
+        // The clock set back doesn't make it longer.
+        time = time.AddHours(-2);
+        Assert.Throws<NeedAnswer>(() => next.Admit(Notepad, "notepad.exe"));
+        time = time.AddHours(2);
+        next.Admit(Notepad, "notepad.exe");
+        store.Allow(new LastingYes("scout", Send.Key, "Mail", Send.Words, null));
+        store.Stop("scout");
+        store.LetAgain("scout");
+        Assert.Throws<NeedAnswer>(() => next.Admit(Notepad, "notepad.exe"));
+        Assert.Equal(Send.Key, Assert.Single(store.LastingNow()).Key);
+    }
+
+    [Fact]
+    public void Always_is_kept_across_a_restart_and_30_minutes_is_not()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"captain-lasting-{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new HandsStore(file);
+            store.Allow(new LastingYes("scout", "a", "Mail", "w", null));
+            store.Allow(new LastingYes("scout", "b", "Mail", "w", DateTime.UtcNow.AddMinutes(10)));
+            Assert.Equal(2, store.LastingNow().Count);
+            Assert.Equal(new LastingYes("scout", "a", "Mail", "w", null), Assert.Single(new HandsStore(file).LastingNow()));
+            // A file from before longer answers.
+            File.WriteAllText(file, "{\"on\": true}");
+            Assert.True(new HandsStore(file).On);
+            Assert.Empty(new HandsStore(file).LastingNow());
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
+    public void In_a_browser_a_longer_yes_is_for_the_one_site_shown()
+    {
+        var (g, _, _) = Make();
+        g.Enter(1, 10, "Mail", Array.Empty<string>(), false, Use.Act);
+        Assert.Equal(HandsGate.StepKey("olk.exe", "", "why"), g.LongerStep("why", "Mail", "olk.exe")?.Key);
+        g.Enter(1, 10, "Edge", new[] { "https://Shop.example.com/cart" }, true, Use.Act);
+        var here = g.LongerStep("why", "Edge", "msedge.exe");
+        Assert.Equal(HandsGate.StepKey("msedge.exe", "shop.example.com", "why"), here?.Key);
+        Assert.Contains("in Edge on shop.example.com", here?.Covers);
+        g.Looked.Add(10);
+        g.Enter(1, 10, "Edge", Array.Empty<string>(), true, Use.Act);
+        Assert.Null(g.LongerStep("why", "Edge", "msedge.exe"));
+        Assert.Equal("localhost:3000", HandsGate.Site(new[] { "http://localhost:3000/x" }));
+        Assert.Null(HandsGate.Site(new[] { "https://a.example/", "https://b.example/" }));
+    }
+
+    [Fact]
+    public async Task From_away_a_longer_yes_goes_out_with_what_it_covers_and_counts_from_when_it_was_given()
+    {
+        var (_, store, _) = Make();
+        var time = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        store.Now = () => time;
+        store.SetAway(true);
+        var sent = new List<JsonObject>();
+        var desk = new AwayDesk { Now = () => time };
+        desk.Send = m => { sent.Add(m); if (m["type"]!.GetValue<string>() == "ask") desk.IsOut(m["id"]!.GetValue<string>()); };
+        var g = new HandsGate(store, "scout", new AwayAsker(new Script(), desk, store));
+        string[] Ids() => sent[^1]["answers"]!.AsArray().Select(a => a!["id"]!.GetValue<string>()).ToArray();
+
+        // Nobody at the PC, no answer yet: the question stays out, with its longer answers.
+        Assert.Equal("asked", (await Assert.ThrowsAsync<Fail>(() => Press(g, Send))).Code);
+        Assert.Equal(new[] { "no", "yes", "half_hour", "always" }, Ids());
+        Assert.Contains("every step in Mail", sent[^1]["covers"]!.GetValue<string>());
+        Assert.False(desk.Answered(sent[^1]["id"]!.GetValue<string>(), "never", ""));
+        Assert.True(desk.Answered(sent[^1]["id"]!.GetValue<string>(), "half_hour", "Flight Deck"));
+        // The same step, five minutes after the person answered: 25 minutes are left.
+        var said = time;
+        time = time.AddMinutes(5);
+        await Press(g, Send);
+        Assert.Equal(said.AddMinutes(30), Assert.Single(store.LastingNow()).Until);
+
+        // A step with no longer yes goes out as before, and takes none.
+        Assert.Equal("asked", (await Assert.ThrowsAsync<Fail>(() => Press(g, null))).Code);
+        Assert.Equal(new[] { "no", "yes" }, Ids());
+        Assert.Null(sent[^1]["covers"]);
+        Assert.False(desk.Answered(sent[^1]["id"]!.GetValue<string>(), "always", ""));
+    }
+
     [Fact]
     public void The_decks_pages_a_browser_not_looked_at_and_a_pause_are_refused()
     {

@@ -10,6 +10,11 @@ public sealed record Working(string Agent, string App, bool Paused);
 
 public sealed record LogLine(DateTime At, string Agent, string App, string Words, bool Refused);
 
+/// A yes that lasts: one agent, one kind of step (or one app), for half an hour or until the person takes it back.
+/// *Key*: what it covers, exactly (HandsGate.StepKey, CopyKey, AppKey). *App*: the app or the folder, and *Words* what
+/// is allowed there, for the list in Settings. *Until* (UTC) null: always.
+public sealed record LastingYes(string Agent, string Key, string App, string Words, DateTime? Until);
+
 public sealed class HandsStore
 {
     sealed class Saved
@@ -23,6 +28,8 @@ public sealed class HandsStore
         public string FilesFolder { get; set; } = "";
         public Dictionary<string, Dictionary<string, string>> Answers { get; set; } = new();
         public Dictionary<string, string> Names { get; set; } = new();
+        /// The longer answers that are kept: "always". (One for 30 minutes is over when this app is.)
+        public List<LastingYes> Lasting { get; set; } = new();
         public List<string> Stopped { get; set; } = new();
         public Dictionary<string, string> AgentNames { get; set; } = new();
         /// Away mode is on until then (UTC; null: off; DateTime.MaxValue: until the person turns it off).
@@ -36,6 +43,8 @@ public sealed class HandsStore
     Saved _s = new();
     Working? _working;
     readonly List<LogLine> _log = new();
+    /// What is allowed for 30 minutes.
+    List<LastingYes> _timed = new();
 
     /// Any change the person's pages or the link should hear.
     public event Action? Changed;
@@ -49,7 +58,7 @@ public sealed class HandsStore
     public event Action<string>? AgentStopped;
     /// Away mode went on or off, or "keep the display awake" changed.
     public event Action? AwayChanged;
-    /// The clock away mode goes by (the self-test turns it by hand).
+    /// The clock away mode and the longer answers go by (the self-test turns it by hand).
     public Func<DateTime> Now = () => DateTime.UtcNow;
 
     /// Agents with a session open here.
@@ -199,6 +208,33 @@ public sealed class HandsStore
     public List<(string Agent, string App, string Name, string Answer)> AllAnswers() => Read(s =>
         s.Answers.SelectMany(a => a.Value.Select(x => (a.Key, x.Key, s.Names.GetValueOrDefault(x.Key) ?? x.Key, x.Value))).ToList());
 
+    // ── A yes that lasts ──
+
+    public static readonly TimeSpan HalfHour = TimeSpan.FromMinutes(30);
+
+    /// Does it still hold? (One that ends later than half an hour from now is from before the clock was set back.)
+    public bool Holds(LastingYes y) => y.Until is not { } until || until > Now() && until - Now() <= HalfHour;
+
+    static bool Same(LastingYes y, string agent, string key) => y.Agent == agent && y.Key == key;
+
+    public LastingYes? Allowed(string agent, string key) => LastingNow().FirstOrDefault(y => Same(y, agent, key));
+
+    /// Every longer answer that holds now.
+    public List<LastingYes> LastingNow() => Read(s => s.Lasting.Concat(_timed).Where(Holds).ToList());
+
+    public void Allow(LastingYes y) => Write(s =>
+    {
+        s.Lasting.RemoveAll(x => Same(x, y.Agent, y.Key));
+        _timed.RemoveAll(x => Same(x, y.Agent, y.Key) || !Holds(x));
+        (y.Until == null ? s.Lasting : _timed).Add(y);
+    });
+
+    public void Forget(LastingYes y) => Write(s =>
+    {
+        s.Lasting.RemoveAll(x => Same(x, y.Agent, y.Key));
+        _timed.RemoveAll(x => Same(x, y.Agent, y.Key));
+    });
+
     // ── Stop ──
 
     public string[] Stopped => Read(s => s.Stopped.ToArray());
@@ -207,7 +243,8 @@ public sealed class HandsStore
 
     public void Stop(string agent)
     {
-        Write(s => { if (!s.Stopped.Contains(agent)) s.Stopped.Add(agent); });
+        // Stopped: what was allowed "for 30 min" is over. "Always" stays, as it does for an app.
+        Write(s => { if (!s.Stopped.Contains(agent)) s.Stopped.Add(agent); _timed.RemoveAll(y => y.Agent == agent); });
         if (Working?.Agent == agent) Working = null;
         Note(agent, "", "Stopped by the person.", refused: true);
         StoppedChanged?.Invoke(Stopped);

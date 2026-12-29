@@ -78,7 +78,7 @@ sealed partial class SettingsWindow
                     s.AnyApp, v => s.AnyApp = v),
                 noAsk,
                 HandsCheck("Agents can pass files to and from this PC",
-                    "A file an agent hands over is saved in the folder below, marked as downloaded. A copy of a file from anywhere else is asked for each time. Keys, sign-ins, AppData and Windows' own files never leave.",
+                    "A file an agent hands over is saved in the folder below, marked as downloaded. A copy of a file from anywhere else is asked for; a longer yes is for one folder, and never for hidden files. Keys, sign-ins, AppData and Windows' own files never leave.",
                     s.Files, v => s.Files = v),
                 FilesFolderRow(s),
                 _handsLive,
@@ -145,12 +145,24 @@ sealed partial class SettingsWindow
 
         live.Children.Add(Head("Your answers"));
         var answers = s.AllAnswers().OrderBy(x => s.Label(x.Agent)).ThenBy(x => x.Name).ToList();
-        if (answers.Count == 0) live.Children.Add(Note("None kept. “Only now” answers last until the agent's task is over."));
+        var longer = s.LastingNow().OrderBy(x => s.Label(x.Agent)).ThenBy(x => x.App).ToList();
+        if (answers.Count == 0 && longer.Count == 0) live.Children.Add(Note("None kept. “Only now” answers last until the agent's task is over."));
         foreach (var (agent, app, name, answer) in answers)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
             row.Children.Add(Theme.T($"{s.Label(agent)} · {name} · {(answer == "always" ? "Always" : "Never")}  ", S, wrap: false));
             row.Children.Add(Theme.Btn("Forget", () => s.Set(agent, app, name, null)));
+            live.Children.Add(row);
+        }
+
+        foreach (var y in longer)
+        {
+            var row = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
+            var line = new StackPanel { Orientation = Orientation.Horizontal };
+            line.Children.Add(Theme.T($"{s.Label(y.Agent)} · {y.App} · {(y.Until is { } until ? $"Until {HandsGate.Clock(until)}" : "Always")}  ", S, wrap: false));
+            line.Children.Add(Theme.Btn("Forget", () => s.Forget(y)));
+            row.Children.Add(line);
+            row.Children.Add(Note(y.Words + "."));
             live.Children.Add(row);
         }
 

@@ -6,8 +6,10 @@
 // puts it on their phone, and the first answer counts: the click here, or the answer from there.
 //
 // What an answer from away can and can't do is decided here, not on the deck:
-//   · an app: "Only now" or "Not now". "Always" and "Never" are kept answers, and those are given at the PC;
+//   · an app: "Only now" or "Not now". "Never" is given at the PC;
 //   · something that can't be taken back: "Allow this once" or "Don't";
+//   · either of them for the next 30 minutes, or always, when the question says what that covers (AskRequest.Covers). An
+//     app that runs commands, and what is asked at the PC only, don't: they are allowed once at most from away;
 //   · what is never an agent's stays never; apps that run commands are not used at all for a task that didn't start
 //     at the PC, and a question about one never leaves the PC.
 // A task that came from the phone or from a schedule reaches the PC only while away mode is on.
@@ -44,7 +46,10 @@ public sealed class AwayDesk
         /// The request that asked it (AwayAsker.Mark): only that request, sent again, may use its answer.
         public required string Mark;
         public required DateTime At;
+        /// It can also be answered with a yes that lasts.
+        public bool Longer;
         public string? Answer;
+        public DateTime AnsweredAt;
         public string Via = "";
         public Action<string>? Waiter;
         /// The deck said it has put it to the person (not just that it was sent).
@@ -85,9 +90,15 @@ public sealed class AwayDesk
     public Dictionary<string, Asked> Asks { get { lock (_lock) return new(_asks); } }
 
     /// What can be answered from away.
-    public static AskAnswer[] Answers(string kind) => kind == "app"
-        ? new[] { new AskAnswer("not_now", "Not now"), new AskAnswer("once", "Only now") }
-        : new[] { new AskAnswer("no", "Don't"), new AskAnswer("yes", "Allow this once") };
+    public static AskAnswer[] Answers(string kind, bool longer = false)
+    {
+        var usual = kind == "app"
+            ? new[] { new AskAnswer("not_now", "Not now"), new AskAnswer("once", "Only now") }
+            : new[] { new AskAnswer("no", "Don't"), new AskAnswer("yes", "Allow this once") };
+        return longer
+            ? usual.Concat(new[] { new AskAnswer("half_hour", "Allow for the next 30 min"), new AskAnswer("always", "Always allow") }).ToArray()
+            : usual;
+    }
 
     static JsonObject Over(string id, string why) => new() { ["type"] = "ask_over", ["id"] = id, ["why"] = why };
 
@@ -100,6 +111,7 @@ public sealed class AwayDesk
         {
             if (!_asks.TryGetValue(key, out a) || a.Answer == null) return null;
             _asks.Remove(key);
+            LastAt = a.AnsweredAt;
         }
         Send?.Invoke(Over(a.Id, "used"));
         return (a.Answer, a.Via, a.Remote);
@@ -112,6 +124,7 @@ public sealed class AwayDesk
     {
         Sweep();
         var id = "q_" + Guid.NewGuid().ToString("N")[..20];
+        var longer = r.Covers.Length > 0;
         Action? outAlready = null;
         lock (_lock)
         {
@@ -122,7 +135,7 @@ public sealed class AwayDesk
                 else open.OnOut = onOut;
                 id = "";
             }
-            else _asks[key] = new Asked { Id = id, Agent = r.Agent, Kind = r.Kind, Mark = mark, At = Now(), Remote = remote, OnOut = onOut };
+            else _asks[key] = new Asked { Id = id, Agent = r.Agent, Kind = r.Kind, Mark = mark, At = Now(), Remote = remote, OnOut = onOut, Longer = longer };
         }
         if (id.Length == 0)
         {
@@ -130,12 +143,13 @@ public sealed class AwayDesk
             return;
         }
         var answers = new JsonArray();
-        foreach (var a in Answers(r.Kind)) answers.Add(new JsonObject { ["id"] = a.Id, ["title"] = a.Title });
+        foreach (var a in Answers(r.Kind, longer)) answers.Add(new JsonObject { ["id"] = a.Id, ["title"] = a.Title });
         var ask = new JsonObject
         {
             ["type"] = "ask", ["id"] = id, ["agent"] = r.Agent, ["kind"] = r.Kind == "app" ? "app" : "yes",
             ["title"] = r.Title, ["detail"] = r.Detail, ["keep"] = (int)Keep, ["answers"] = answers,
         };
+        if (longer) ask["covers"] = r.Covers;
         if (remote) ask["remote"] = true;
         Send?.Invoke(ask);
     }
@@ -147,6 +161,8 @@ public sealed class AwayDesk
 
     /// Where the answer just handed to a waiter came from (read right after).
     public string LastVia { get; private set; } = "";
+    /// When the person gave the answer last handed out (kept, it can be minutes before it is used).
+    public DateTime LastAt { get; private set; }
 
     /// An answer from the deck. Only one this question can have from away, only while it is open, and with away mode
     /// off (*away* false) only for a question that went out because of a remote connection.
@@ -158,18 +174,20 @@ public sealed class AwayDesk
         {
             var hit = _asks.FirstOrDefault(x => x.Value.Id == id);
             var a = hit.Value;
-            if (a == null || a.Answer != null || !Answers(a.Kind).Any(x => x.Id == answer) || !away && !a.Remote) return false;
+            if (a == null || a.Answer != null || !Answers(a.Kind, a.Longer).Any(x => x.Id == answer) || !away && !a.Remote) return false;
             via = via.Length > 40 ? via[..40] : via;
             waiter = a.Waiter;
             if (waiter != null)
             {
                 _asks.Remove(hit.Key);
                 LastVia = via;
+                LastAt = Now();
             }
             else
             {
                 a.Answer = answer;
                 a.Via = via;
+                a.AnsweredAt = Now();
             }
         }
         if (waiter != null)
@@ -266,6 +284,8 @@ public sealed class AwayAsker : IAsker
     public bool WentOut { get; private set; }
     /// It went out because the PC is used through a remote connection (not because of away mode).
     public bool Remotely { get; private set; }
+    /// When the last question was answered, if it was from the deck ("for 30 min" counts from then).
+    public DateTime? AnsweredAt { get; private set; }
     /// The request being run for the agent now, as a fingerprint of its action and arguments.
     public string Mark { get; private set; } = "";
 
@@ -322,12 +342,14 @@ public sealed class AwayAsker : IAsker
     {
         WentOut = false;
         Remotely = false;
+        AnsweredAt = null;
         var pc = Inner as IAtPc;
         if (!GoesOut && pc == null) return await Inner.Ask(r);
         var key = Key(r);
         var app = App;
         if (GoesOut && Desk.Take(key) is { } kept)
         {
+            AnsweredAt = Desk.LastAt;
             Store.Note(r.Agent, app, $"The person answered {(kept.Remote ? "remotely" : "from away")}{By(kept.Via)}.");
             return kept.Answer;
         }
@@ -345,6 +367,7 @@ public sealed class AwayAsker : IAsker
             Desk.Wait(key, a =>
             {
                 if (Interlocked.Exchange(ref settled[0], 1) == 1) return;
+                AnsweredAt = Desk.LastAt;
                 Store.Note(r.Agent, app, $"The person answered {(remote ? "remotely" : "from away")}{By(Desk.LastVia)}.");
                 Inner.Cancel();
                 first.TrySetResult(a);

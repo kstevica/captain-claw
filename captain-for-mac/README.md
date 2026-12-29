@@ -94,10 +94,11 @@ Off until you switch it on: **Settings → Hands → Agents can use this Mac**. 
 connection open to your Flight Deck (`/fd/clip/desk/ws`, `captain_claw/flight_deck/mac_hands.py`) and your own
 agents can ask it to look at a window, find a control and work it. The Mac decides, not the deck:
 
-- **App by app.** The first time an agent wants an app, a small window asks you: Never / Only now / Always.
+- **App by app.** The first time an agent wants an app, a small window asks you: Never / Only now / For
+  30 min / Always.
   Only a click of your own mouse answers it.
 - **Or any app, without asking for each** (Settings → Hands, off until you turn it on at the Mac). It lifts
-  that one question and nothing else: a step that can't be taken back still needs your yes each time, apps
+  that one question and nothing else: a step that can't be taken back still needs your yes, apps
   that run commands are still asked for one by one, a task that didn't start at the Mac (away mode) is still
   asked app by app, an app you answered Never for stays never, and what is never theirs stays so. The record
   says which apps were used this way.
@@ -110,7 +111,12 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 - **Apps that run commands** (Terminal, iTerm, Script Editor, Shortcuts…) are asked for like any app, and the
   question says what a yes means there: nothing asks again before each command. One switch turns them all off
   (Settings › Hands).
-- **A yes first** for anything that can't be taken back (send, delete, pay, install…), each time.
+- **A yes first** for anything that can't be taken back (send, delete, pay, install…): Don't / Always allow / Allow for
+  30 min / Allow this once. The two longer ones cover what the question says they cover: this agent, in this app (in a
+  browser, on this site), for the same reason it was asked. "Always" is kept until you take it back with Forget
+  (Settings › Apps and record); the 30 minutes count from your answer, and also end when the agent is stopped or Captain
+  quits. Not offered: in apps that run commands, for files that run when opened, and when the site can't be read
+  (`HandsGate.longer`, `LastingYes`).
 - **Windows that share little of what they show** (a canvas, a game, a remote desktop, a web shell with
   unnamed buttons) are pictured and read here on the Mac (Screen Recording): the agent gets the pieces of
   text to point at, not a picture to study. A press on one is checked first — the text must still be at
@@ -189,8 +195,9 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   never anywhere else and never over a file that is there (a second "report.pdf" becomes "report 2.pdf"); it is
   marked as downloaded, so macOS checks it when you open it, and it can't run by itself. What is in that folder
   the agent may take without asking, so putting a file there is how you hand one over. For a file anywhere else
-  you are asked each time, with its name, size and folder — also when "Don't ask" is on: a copy that left can't
-  be taken back. Keys, sign-ins, what apps keep in the Library and system files are never passed, a file can be
+  you are asked, with its name, size and folder — also when "Don't ask" is on: a copy that left can't
+  be taken back. A longer yes there is for the files of that one folder: not hidden ones, not those in folders inside
+  it, not a link to a file elsewhere. Keys, sign-ins, what apps keep in the Library and system files are never passed, a file can be
   8 MB at most, and the record says which file left and which arrived. "Agents can pass files" in Settings
   turns all of it off (`Files.swift`).
 - **A screenshot, sent to you.** Ask from your phone, or any other chat, for a screenshot of a window on this
@@ -239,7 +246,7 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   such a task can use the Mac, and each question also goes to your Flight Deck — its question dialog,
   your bell, and your Telegram with buttons when it is linked to the deck's bot. From there you can say
   **Only now** or **Not now** for an app and **Allow this once** or **Don't** for a step that can't be
-  taken back; **Always** and **Never** are still said at the Mac. The first answer counts, here or
+  taken back, and allow either **for the next 30 min** or **always**; **Never** is still said at the Mac. The first answer counts, here or
   there. An answer that comes after the agent stopped waiting is kept — up to ten minutes from when you
   were asked — and used once, by the same step sent again: the same request, on the same window.
   Anything else the agent does in between that changes something, on the Mac or in your browser, takes

@@ -83,7 +83,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .turbo: return "Short requests done in seconds."
         case .liveView: return "For windows that don't wait, like a game: the agent follows the window as it changes."
         case .away: return "Whether a task from your phone or a schedule may use this Mac."
-        case .record: return "The apps you answered Always or Never for, and what agents did here lately."
+        case .record: return "What you answered for longer than one task, and what agents did here lately."
         case .recordings: return "Show a thing once in your apps; an agent does it again."
         case .live: return "Send the window an agent is working to a streaming service."
         case .about: return "This copy of Captain, and its updates."
@@ -1019,7 +1019,7 @@ struct HandsTab: View {
                     Text(link.state.words).settingsFont(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
-                MoreAbout("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you (unless you let them use any app without asking). Anything that can't be taken back (send, delete, pay, install…) needs your yes each time, unless you switch that question off. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
+                MoreAbout("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you (unless you let them use any app without asking). Anything that can't be taken back (send, delete, pay, install…) needs your yes: for that one step, for 30 minutes, or always. Unless you switch that question off. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
             }
             if let w = store.working {
                 Section {
@@ -1050,7 +1050,7 @@ struct HandsTab: View {
                 SettingToggle("Any app, without asking for each",
                               note: "Off: the first time an agent wants an app, this Mac asks you.", isOn: $store.anyApp)
                 if store.on, store.anyApp {
-                    SettingNote("Your agents use any app without the “let it use this app?” question. Still asked, each time: anything that can't be taken back (unless you switch that off below). Still asked, app by app: apps that run commands, and any task that didn't start at this Mac (away mode). An app you answered Never for stays never.", tone: .orange)
+                    SettingNote("Your agents use any app without the “let it use this app?” question. Still asked: anything that can't be taken back (unless you switch that off below). Still asked, app by app: apps that run commands, and any task that didn't start at this Mac (away mode). An app you answered Never for stays never.", tone: .orange)
                 }
                 SettingToggle("Terminal and scripting apps too",
                               note: "Apps that run commands. They are asked for app by app, whatever the switch above says.", isOn: $store.terminals)
@@ -1060,7 +1060,7 @@ struct HandsTab: View {
             .disabled(!store.on)
             Section {
                 SettingToggle("Don't ask before steps that can't be taken back",
-                              note: "Send, delete, pay, install. Off: each of those needs your yes.",
+                              note: "Send, delete, pay, install. Off: each of those needs your yes, once, for 30 minutes or always.",
                               isOn: Binding(get: { store.noAsk }, set: { want in
                     if want {
                         // Said twice: this is the switch that takes the last question away.
@@ -1115,7 +1115,7 @@ struct HandsTab: View {
                 SettingHeader("Files")
             } footer: {
                 if store.on, store.files {
-                    MoreAbout("Files your agents send to this Mac are saved in this folder, and an agent may take what is in it without asking. For a file anywhere else you are asked each time, also when other questions are switched off. Keys, sign-ins and what apps keep in the Library are never passed. A file can be 8 MB at most.", label: "What can be passed")
+                    MoreAbout("Files your agents send to this Mac are saved in this folder, and an agent may take what is in it without asking. For a file anywhere else you are asked, also when other questions are switched off; a longer yes is for one folder, and never for hidden files. Keys, sign-ins and what apps keep in the Library are never passed. A file can be 8 MB at most.", label: "What can be passed")
                 }
             }
             .disabled(!store.on)
@@ -1253,7 +1253,7 @@ struct AwayPage: View {
                     Text("On until \(until.formatted(date: .omitted, time: .shortened)).").settingsFont(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
-                MoreAbout("Off: a task you send from your phone, or one that runs on a schedule, doesn't touch this Mac, and questions are asked only here. On: such a task can use this Mac, and each question also goes to your phone through Flight Deck — from there you can say “Only now” or “Not now” for an app, and “Allow this once” or “Don't” for something that can't be taken back. “Always” and “Never” are still said here. Apps that run commands are never used for a task that didn't start at the Mac. It can only be turned on here, and turns itself off after the time you chose. A locked Mac can't be worked: keeping the display awake keeps it from locking by itself — and leaves it open to anyone who walks up to it.")
+                MoreAbout("Off: a task you send from your phone, or one that runs on a schedule, doesn't touch this Mac, and questions are asked only here. On: such a task can use this Mac, and each question also goes to your phone through Flight Deck — from there you can say “Only now” or “Not now” for an app, and “Allow this once” or “Don't” for something that can't be taken back, and allow either for the next 30 minutes or always. “Never” is still said here. Apps that run commands are never used for a task that didn't start at the Mac. It can only be turned on here, and turns itself off after the time you chose. A locked Mac can't be worked: keeping the display awake keeps it from locking by itself — and leaves it open to anyone who walks up to it.")
             }
             .disabled(!store.on)
         }
@@ -1278,10 +1278,15 @@ struct HandsRecordPage: View {
         }
     }
 
+    /// Longer answers that still hold.
+    private var longer: [LastingYes] {
+        store.lasting.filter { store.holds($0) }.sorted { $0.id < $1.id }
+    }
+
     var body: some View {
         Form {
             Section {
-                if rows.isEmpty {
+                if rows.isEmpty, longer.isEmpty {
                     Text("No agent has asked for an app yet.").foregroundStyle(.secondary)
                 }
                 ForEach(rows, id: \.id) { row in
@@ -1296,10 +1301,21 @@ struct HandsRecordPage: View {
                         Button("Forget") { store.set(row.agent, row.app, name: "", nil) }
                     }
                 }
+                ForEach(longer) { y in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(y.app)
+                            Text("\(store.label(y.agent)) · \(y.words)").settingsFont(.note).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(HandsGate.howLong(y.until).capitalized).foregroundStyle(Color.green)
+                        Button("Forget") { store.forget(y) }
+                    }
+                }
             } header: {
                 SettingHeader("Your answers")
             } footer: {
-                SettingNote("“Forget” takes an answer back: the next time that agent wants the app, this Mac asks you again.")
+                SettingNote("“Forget” takes an answer back: the next time that agent wants the app, or to do that, this Mac asks you again. Stopping an agent ends what you allowed it for 30 minutes.")
             }
             Section {
                 if store.log.isEmpty {
