@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -3006,6 +3007,10 @@ _CLAUDE_CLI_MODEL_ALIASES = {
 }
 
 
+# How long an ended ``claude`` CLI may take to be gone.
+_CLI_END_WAIT_S = 1.0
+
+
 class ClaudeCLIProvider(LLMProvider):
     """Anthropic **subscription** (Pro/Max) via the ``claude`` CLI.
 
@@ -3240,6 +3245,28 @@ class ClaudeCLIProvider(LLMProvider):
             raise LLMAPIError(f"claude CLI: unparseable output: {raw[:300]}")
         return result
 
+    @staticmethod
+    async def _end_cli(proc: asyncio.subprocess.Process) -> None:
+        """End the CLI and wait until it is gone; back within ``_CLI_END_WAIT_S``
+        seconds whatever still holds its pipes.
+
+        What it had printed is read away. ``proc.wait()`` alone returns only once
+        the pipes have ended, and one with much unread output, which asyncio has
+        stopped reading, never does."""
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        gone = asyncio.ensure_future(proc.communicate())
+        try:
+            await asyncio.wait({gone}, timeout=_CLI_END_WAIT_S)
+        finally:
+            if not gone.done():
+                gone.cancel()
+                log.warning("claude CLI ended, but its output is still held open", pid=proc.pid)
+                with contextlib.suppress(Exception):
+                    proc._transport.close()  # type: ignore[attr-defined] — closes our ends
+            elif not gone.cancelled():
+                gone.exception()  # a pipe broke as it ended: nothing to tell
+
     async def _spawn_and_read(self, argv: list[str], prompt: str) -> str:
         _cli_timeout = max(self.timeout, self.request_timeout or 0)
         try:
@@ -3261,12 +3288,10 @@ class ClaudeCLIProvider(LLMProvider):
                 proc.communicate(prompt.encode("utf-8")), timeout=_cli_timeout
             )
         except asyncio.TimeoutError:
-            try:
-                proc.kill()
-                await proc.wait()
-            except ProcessLookupError:
-                pass
             raise LLMAPIError(f"claude CLI timed out after {_cli_timeout:.0f}s")
+        finally:
+            if proc.returncode is None:  # timed out, or the reply was stopped
+                await self._end_cli(proc)
         text = (out or b"").decode("utf-8", "replace")
         if proc.returncode not in (0, None) and not text.strip():
             detail = (err or b"").decode("utf-8", "replace")[:500]
@@ -3387,6 +3412,12 @@ class ClaudeCLIProvider(LLMProvider):
             proc.stdin.close()
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except BaseException:  # stopped while the prompt was going in
+            if sp_file:
+                with contextlib.suppress(OSError):
+                    os.unlink(sp_file)
+            await self._end_cli(proc)
+            raise
 
         streamed = False
         try:
@@ -3429,11 +3460,7 @@ class ClaudeCLIProvider(LLMProvider):
                 except OSError:
                     pass
             if proc.returncode is None:
-                try:
-                    proc.kill()
-                    await proc.wait()
-                except ProcessLookupError:
-                    pass
+                await self._end_cli(proc)
 
     def count_tokens(self, text: str) -> int:
         return len(text) // 4
