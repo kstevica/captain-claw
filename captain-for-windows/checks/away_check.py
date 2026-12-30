@@ -325,6 +325,7 @@ async def main(binary: str) -> int:
         await pc.stop()
 
     # An app that has to be asked for.
+    app_answers = ["Not now", "Only now", "Allow for the next 30 min", "Always allow"]
     pc = App(binary, base, token, "--away", "--ask-app")
     try:
         await pc.start()
@@ -335,8 +336,8 @@ async def main(binary: str) -> int:
             return report()
         going = asyncio.create_task(act("look", {"app": fx}))
         q = (await until(asks, 10) or [None])[0]
-        check("an app the agent wasn't let into: from away it can be “Only now” or “Not now”, nothing kept",
-              bool(q) and q["questions"][0]["question"].startswith("Let Scout use") and q["questions"][0]["choices"] == ["Not now", "Only now"]
+        check("an app the agent wasn't let into: from away it can be “Not now”, “Only now”, for 30 min or always, never “Never”",
+              bool(q) and q["questions"][0]["question"].startswith("Let Scout use") and q["questions"][0]["choices"] == app_answers
               and "said at the PC" in q["questions"][0].get("help", ""), json.dumps(q, ensure_ascii=False)[:300] if q else "no question")
         if q:
             await answer(q, "Not now")
@@ -367,7 +368,7 @@ async def main(binary: str) -> int:
         remote = [a.remote for a in mac_away._OPEN.values()]
         check("used through a remote connection, away mode off: the question reaches Flight Deck all the same",
               bool(q) and not mh.connections("person")[0].away and remote == [True]
-              and q["questions"][0]["question"].startswith("Let Scout use") and q["questions"][0]["choices"] == ["Not now", "Only now"],
+              and q["questions"][0]["question"].startswith("Let Scout use") and q["questions"][0]["choices"] == app_answers,
               json.dumps(q, ensure_ascii=False)[:300] if q else "no question")
         if q:
             await answer(q, "Only now")

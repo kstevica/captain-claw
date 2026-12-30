@@ -307,8 +307,9 @@ async def main(binary: str) -> int:
             return report()
         going = asyncio.create_task(act("look", {"app": fx}))
         q = (await until(asks, 10) or [None])[0]
-        check("an app the agent wasn't let into: from away it can be “Only now” or “Not now”, nothing kept",
-              bool(q) and q["questions"][0]["question"].startswith("Let Scout use") and q["questions"][0]["choices"] == ["Not now", "Only now"],
+        check("an app the agent wasn't let into: from away it can be “Not now”, “Only now”, for 30 min or always, never “Never”",
+              bool(q) and q["questions"][0]["question"].startswith("Let Scout use")
+              and q["questions"][0]["choices"] == ["Not now", "Only now", "Allow for the next 30 min", "Always allow"],
               json.dumps(q)[:300] if q else "no question")
         if q:
             await answer(q, "Not now")
