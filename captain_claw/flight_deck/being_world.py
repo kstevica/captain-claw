@@ -676,11 +676,23 @@ def default_village(owner_id: str) -> list[dict]:
     return places
 
 
-def home_xy(being: dict) -> tuple[int, int]:
-    """Every being's own home: a point on the west home-lane, computed from
-    the slug — no row, no architect, no migration for existing beings."""
-    h = zlib.crc32(str(being.get("slug") or "").encode("utf-8"))
+def slug_home_xy(slug: str) -> tuple[int, int]:
+    """Where a slug alone would put a home: a point on the west home-lane.
+    Every being asks for this spot first; two slugs can ask for ground
+    that overlaps, so the answer that counts is home_xy."""
+    h = zlib.crc32(str(slug or "").encode("utf-8"))
     return (40 + (h >> 16) % 80, 80 + h % 840)
+
+
+def home_xy(being: dict) -> tuple[int, int]:
+    """Every being's own home. The store keeps it on the being's row
+    (home_x/home_y, given once by allot_homes, so no two cottages of a
+    village share a tile); a dict without one (a row from before, a bare
+    slug) falls back to the slug's own spot."""
+    hx, hy = being.get("home_x"), being.get("home_y")
+    if hx is not None and hy is not None:
+        return (int(hx), int(hy))
+    return slug_home_xy(being.get("slug") or "")
 
 
 # The look (village-world plan Phase 3): 10 characters × 4 palettes, drawn
@@ -851,7 +863,7 @@ GRID_W = PLOT_SIZE // TILE          # the DEFAULT grid (50×50); real grid is
 GRID_H = PLOT_SIZE // TILE          # per-owner via grid_dims (grow map)
 GRID_MAX = PLOT_MAX // TILE         # the ceiling for pure clamps (any plot)
 HOME_LANE_TX = 7                   # the street past the homes' doors
-                                   # (home_xy x ∈ 40..119 → tiles 2..6)
+                                   # (slug_home_xy x ∈ 40..119 → tiles 2..6)
 
 
 def plot_dims(store: BeingsStore, owner_id: str) -> tuple[int, int]:
@@ -942,12 +954,102 @@ def footprint_tiles(place: dict) -> list[tuple[int, int]]:
 
 
 def home_tiles(being: dict) -> list[tuple[int, int]]:
-    """Every being's cottage: 2×2 tiles at its computed home point — no
-    row, same pure function everywhere."""
+    """Every being's cottage: 2×2 tiles at its home point (home_xy) — the
+    same pure function everywhere."""
     hx, hy = home_xy(being)
     tx = min(max(0, hx // TILE), GRID_MAX - 2)
     ty = min(max(0, hy // TILE), GRID_MAX - 2)
     return [(tx, ty), (tx + 1, ty), (tx, ty + 1), (tx + 1, ty + 1)]
+
+
+# The strip the home lane serves: a cottage's north-west tile sits here
+# (slug_home_xy x ∈ 40..119 → tiles 2..5, y from 80 → tile 4 down to the
+# lane's last tile).
+HOME_TX_MIN, HOME_TX_MAX = 2, 5
+HOME_TY_MIN = 4
+
+
+def _cottage(tx: int, ty: int) -> set:
+    return {(tx, ty), (tx + 1, ty), (tx, ty + 1), (tx + 1, ty + 1)}
+
+
+def _ground_in_use(store: BeingsStore, owner_id: str) -> set:
+    """What stands on the ground besides homes: the lane, the streets,
+    footprints and standing made things. A cottage that has to move
+    never lands on any of it."""
+    _gw, gh = grid_dims(store, owner_id)
+    used: set = {(HOME_LANE_TX, ty) for ty in range(3, gh - 3)}
+    try:
+        used |= effective_roads(store.get_village_meta(owner_id))
+        for p in store.village_places(owner_id):
+            used |= set(footprint_tiles(p))
+        for o in store.village_objects(owner_id, state="standing"):
+            used.add(tile_of(int(o["x"]), int(o["y"])))
+    except Exception:  # noqa: BLE001
+        pass
+    return used
+
+
+def _nearest_free_home(xy: tuple[int, int], homes: set, used: set,
+                       gw: int, gh: int) -> tuple[int, int]:
+    """The free spot nearest to `xy` for a 2×2 cottage: on the home strip
+    first; when the strip is full, open ground east of the lane; and only
+    then a strip spot that covers something other than a home. The point
+    keeps its place inside the tile, so a moved home is the same picture
+    a few tiles over. Deterministic."""
+    tx0, ty0 = int(xy[0]) // TILE, int(xy[1]) // TILE
+
+    def best(cands: list, blocked: set):
+        free = [t for t in cands if not (_cottage(*t) & blocked)]
+        if not free:
+            return None
+        tx, ty = min(free, key=lambda t: ((t[0] - tx0) ** 2
+                                          + (t[1] - ty0) ** 2, t[1], t[0]))
+        return (int(xy[0]) + (tx - tx0) * TILE,
+                int(xy[1]) + (ty - ty0) * TILE)
+
+    strip = [(tx, ty) for ty in range(HOME_TY_MIN, gh - 4)
+             for tx in range(HOME_TX_MIN, HOME_TX_MAX + 1)]
+    east = [(tx, ty) for ty in range(1, gh - 2)
+            for tx in range(HOME_LANE_TX + 1, gw - 2)]
+    return (best(strip, homes | used) or best(east, homes | used)
+            or best(strip, homes) or (int(xy[0]), int(xy[1])))
+
+
+def allot_homes(store: BeingsStore, owner_id: str,
+                rows: list[dict]) -> dict[str, tuple[int, int]]:
+    """Homes for the beings in `rows` (one village, oldest first; each
+    with slug, home_x, home_y) that have none yet, as {slug: (x, y)}.
+    Homes already given never move. Each of the rest gets its slug's own
+    spot when that ground is free — the older being first, so of two that
+    ask for the same ground the one who was there keeps it — and the
+    nearest free spot otherwise. Pure reads; the store writes the result."""
+    homes: set = set()
+    waiting: list[dict] = []
+    for r in rows:
+        if r.get("home_x") is not None and r.get("home_y") is not None:
+            homes |= set(home_tiles(r))
+        else:
+            waiting.append(r)
+    out: dict[str, tuple[int, int]] = {}
+    moved: list[dict] = []
+    for r in waiting:
+        xy = slug_home_xy(r["slug"])
+        tiles = set(home_tiles({"home_x": xy[0], "home_y": xy[1]}))
+        if tiles & homes:
+            moved.append(r)
+            continue
+        homes |= tiles
+        out[r["slug"]] = xy
+    if moved:
+        used = _ground_in_use(store, owner_id)
+        gw, gh = grid_dims(store, owner_id)
+        for r in moved:
+            xy = _nearest_free_home(slug_home_xy(r["slug"]), homes, used,
+                                    gw, gh)
+            homes |= set(home_tiles({"home_x": xy[0], "home_y": xy[1]}))
+            out[r["slug"]] = xy
+    return out
 
 
 def _door_for(tiles: list[tuple[int, int]],
