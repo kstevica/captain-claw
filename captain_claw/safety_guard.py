@@ -122,6 +122,41 @@ _BETWEEN_STRINGS_RE = re.compile(r"[,+)].*?\w\.[a-z][A-Za-z]{2,}+[()]")
 # snake_case or two words: all_zeros, lm-studio. A colour: #f8f8f2.
 _NAME_OR_COLOUR_RE = re.compile(r"[a-z]{1,15}(?:_[a-z]{1,15})+|@?[a-z]{1,12}(?:-[a-z]{1,12})?|#[0-9A-Fa-f]{6}")
 
+# From 8 characters on, letters count as a word when they, or the longest part of
+# them, are one of these: what stands in a token or key field that holds no
+# credential (a role, a state, a button, a provider, an editor theme's scope) …
+_WORDS = frozenset(
+    "access account admin agent algorithm allowed alpha anonymous another anthropic approved assistant attribute "
+    "attributes audio auth auto azure basic batch bearer beta blank block bookmark bool border broker built builtin "
+    "bulk button cache caller cancel cancelled change channel character chat check class client close closed cloud "
+    "code color common complete completed config confirm connected constant container contains content continue "
+    "cookie count create credential credentials custom customer daily data date deck deepseek default defaults delete "
+    "deleted delimiter denied desktop developer device dictionary different digest directed disabled discord "
+    "downgrades draft edit email emphasis empty enabled entity error event everyone example examples expected expired "
+    "export extended external factor failed failure false field file filter final finished fireworks first float "
+    "folder font footer forbidden forged gateway general generate generic github gitlab global google group guest header "
+    "helper hidden home huggingface identifier identity image implemented incomplete inherited input inserted integer "
+    "integral interface internal interval invalid issue item keyword keywords label language last layer light limit "
+    "limited link list litellm literal llama lmstudio local localhost login logout main manual markdown markup master "
+    "member menu message metadata method minutes mobile model modifier module multiple namespace needed nested "
+    "network never normal note number object ollama open openai openrouter operators original other otherwise output "
+    "owner page panel parameter parameters parent passed permanent personal phone plain plugin policy portal "
+    "predefined preset primary private problem processed profile project property protected protocol provided "
+    "provider proxy public quantifier query read readonly ready receive received record references refresh regexp "
+    "register registered rejected remote remove removed replay report request required reserved reset resolved "
+    "response result returned review revoked role root router runner sandbox scope search seconds selector server "
+    "service settings shared short simple site skipped slack software source space special standard start state "
+    "static status stop storage stored studio style submit submitted subscriber succeeded success summary support "
+    "supported suspended switch symbol system target team telegram temp temporary test theme thread thumbnail title "
+    "together tool topic total trial true type undefined unexpected unknown unlimited unsupported update upgrades "
+    "upload used user valid validate value variables video visa visitor voice warnings webhook weekly whatever "
+    "whitespace widget window word worker write zeros".split())
+# … or end as words do. Letters drawn at random do so about once in 6,000
+# times, and most random tokens have a digit in them anyway.
+_WORD_ENDINGS = tuple(
+    "ing ion ions ment ments ness able ible ated ates ator ized ified ally ical ence ance ture ship less ious "
+    "tive sive ents text name line form token".split())
+
 
 def _snake(name: str) -> str:
     """clientSecret, client-secret and CLIENT_SECRET as client_secret."""
@@ -158,8 +193,18 @@ def _only_a_word(value: str) -> bool:
     """A token or an API key is made by a machine. A plain word or two in its
     place is something else: ``token: "comment"`` in an editor's theme,
     ``api_key="ollama"`` where none is needed. A password can be a word, and
-    three words with hyphens can be a passphrase, so those don't count."""
-    return (len(value) <= 12 and value.isalpha() and value[1:].islower()) or bool(_NAME_OR_COLOUR_RE.fullmatch(value))
+    three words with hyphens can be a passphrase, so those don't count.
+
+    A machine's token can be all letters too, so from 8 characters on the letters
+    have to be known for a word. Of several parts the longest one counts: in
+    ``tok_qhzrwxkp`` that is not the prefix."""
+    if not ((len(value) <= 12 and value.isalpha() and value[1:].islower()) or _NAME_OR_COLOUR_RE.fullmatch(value)):
+        return False
+    if len(value) < 8 or not value.isascii():
+        return True
+    parts = re.split(r"[-_@]", value.lower())
+    longest = max(map(len, parts))
+    return any(len(p) == longest and (p in _WORDS or p.endswith(_WORD_ENDINGS)) for p in parts)
 
 
 def find_secrets(text: str) -> list[SecretHit]:

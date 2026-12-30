@@ -4,7 +4,9 @@ write tool's foreign-file check). Values here are made up for the tests."""
 
 from __future__ import annotations
 
+import random
 import signal
+import string
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -124,6 +126,37 @@ def test_a_field_that_holds_no_secret_is_left_alone(line):
 ])
 def test_a_value_that_may_be_a_secret_is_still_masked(line):
     assert len(sg.find_secrets(line)) == 1
+
+
+@pytest.mark.parametrize("line", [
+    '"api_token": "%s"', 'access_token = "%s"', "userToken: '%s'", '"token": "%s"', 'api_key="%s"', '"password": "%s"',
+    'client_secret: "%s"', "SERVICE_API_KEY=%s",
+])
+@pytest.mark.parametrize("groups", [(n,) for n in range(8, 17)] + [(4, 4), (5, 5), (6, 6)], ids=lambda g: "-".join(map(str, g)))
+def test_a_token_drawn_at_random_is_masked(line, groups):
+    # Fixed seed: the same 1,000 tokens on every run. One in 14 with 8 characters is all letters.
+    rng = random.Random(f"{line} {groups}")
+    tokens = ["-".join("".join(rng.choices(string.ascii_lowercase + string.digits, k=n)) for n in groups) for _ in range(1000)]
+    missed = [t for t in tokens if t in sg.mask_secrets(line % t)[0]]
+    # A placeholder's letters (xxx, none, your …) can come up by chance, about once in 4,000 tokens.
+    assert len(missed) <= 3, missed
+
+
+@pytest.mark.parametrize("value", [
+    "qhzrwxkp", "Qhzrwxkp", "qhzrwxkpvmtb", "qhzr-wxkp", "qhzr_wxkp", "tok_qhzrwxkp", "session-qhzrwxkp", "@qhzrwxkp",
+])
+def test_letters_that_are_no_word_are_masked_in_a_token_field(value):
+    for line in (f'token = "{value}"', f'"api_key": "{value}"'):
+        assert value not in sg.mask_secrets(line)[0]
+
+
+@pytest.mark.parametrize("value", [
+    "comment", "Running", "customer", "Continue", "anything", "completed", "organization", "linkified", "identifier",
+    "openrouter", "localhost", "discord-test", "not-needed", "bookmark-label", "change_phone_number", "email_confirmation",
+])
+def test_a_word_in_a_token_field_is_left_alone(value):
+    for line in (f'token = "{value}"', f'"api_key": "{value}"'):
+        assert sg.find_secrets(line) == []
 
 
 @pytest.mark.parametrize("line", [
