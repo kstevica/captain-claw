@@ -7926,10 +7926,10 @@ Progress alone extends a turn up to 1×, 2× and 3× the planned budget at Relax
 
 **Extra work** (Ambitious, with the switch on). Once the asked work is delivered, the agent may add one obvious next step nobody asked for:
 
-- only calls that read, and the file-writing tools `write`, `edit`, `docx`, `xlsx`, `pptx` and `visualize`; never `ask_user` or `request_secret`, and nothing that runs code, sends, spends or schedules;
-- at most a quarter of the turn's base step budget in tool calls (10 at the default of 40 steps), and at least 3;
+- every tool the agent has in a normal turn works, `shell` and scripts included, behind the same guards and approvals. The agent is told not to send, post, schedule, pay, delete or change settings here unless the request called for it. (Up to 0.9.5 only calls that read and the file-writing tools ran.)
+- at most a quarter of the turn's base step budget in tool calls (10 at the default of 40 steps), and at least 3; after 3 minutes no further call starts, because the answer waits for the step;
 - once per turn, only on a person's own turn that used tools and still has steps left; never on a scheduled or automated turn, or on a shared agent's member turn;
-- what it added goes under the answer as **Also done (not asked for)**; when it adds nothing, the answer goes out alone.
+- what it added goes under the answer as **Also done (not asked for)**, with every file it made in `saved/`, by a command or a script too; when it adds nothing, the answer goes out alone.
 
 With the switch off, Ambitious works like Persistent.
 

@@ -87,10 +87,10 @@ class DriveLevel:
     delivery_check: bool = False
 
     # Extra work (agent_completion_mixin, agent_guard_mixin): once the asked
-    # work is delivered, the agent may add one obvious next step, with
-    # reading and file-writing tools only, using at most ``initiative_share``
-    # of a turn's base step budget in tool calls. The agent's own switch
-    # can turn it off (:func:`initiative_enabled`); it is on by default.
+    # work is delivered, the agent may add one obvious next step, with every
+    # tool the rest of the turn has, using at most ``initiative_share`` of a
+    # turn's base step budget in tool calls. The agent's own switch can turn
+    # it off (:func:`initiative_enabled`); it is on by default.
     initiative: bool = False
     initiative_share: float = 0.0
 
@@ -296,35 +296,19 @@ def initiative_enabled() -> bool:
         return False
 
 
-# ── Extra work: what may run ──────────────────────────────────────────
+# ── Extra work ────────────────────────────────────────────────────────
+# The step has the tools of a normal turn, behind the same guards and
+# approvals (agent_guard_mixin). What bounds it is how many calls it may make
+# (``initiative_share``) and how long it may take.
 
-# File-writing tools an extra-work step may use, beside every tool call that
-# only reads. Everything else is refused: nothing that runs code, reaches
-# anyone, spends, schedules, or changes a store the person keeps.
-EXTRA_WORK_WRITE_TOOLS = frozenset({"write", "edit", "docx", "xlsx", "pptx", "visualize"})
-# Reading tools that are still not for an unasked step: they put a question
-# to the person.
-EXTRA_WORK_NEVER = frozenset({"ask_user", "ask_human", "request_secret"})
+# Tools whose result names a file they wrote: the step's files are listed
+# under the answer (agent_completion_mixin._extra_work_files).
+EXTRA_WORK_FILE_TOOLS = frozenset({"write", "edit", "docx", "xlsx", "pptx", "visualize"})
 NOTHING_TO_ADD = "NOTHING TO ADD"
-# The answer waits while the step runs: past this many seconds its tools are
-# refused and it must finish (at a high reasoning effort one step ran 13
-# minutes for a file nobody was told about).
+# The answer waits while the step runs: past this many seconds no further
+# tool call starts and it must finish (at a high reasoning effort one step ran
+# 13 minutes for a file nobody was told about).
 EXTRA_WORK_MAX_SECONDS = 180
-
-
-def extra_work_allows(tool: str, arguments: Any = None) -> bool:
-    """Whether an extra-work step may call *tool*: a call that only reads (as
-    Flight Deck's tool-call register classes it, from the tool's name and
-    action alone), or one of the file-writing tools. Unknown tools are not
-    allowed."""
-    from captain_claw.flight_deck.tool_risk import risk_for
-
-    name = str(tool or "").strip().lower()
-    if name in EXTRA_WORK_NEVER:
-        return False
-    if name in EXTRA_WORK_WRITE_TOOLS:
-        return True
-    return risk_for(name, arguments) == "read"
 
 
 def level_to_dict(level: DriveLevel) -> dict[str, Any]:

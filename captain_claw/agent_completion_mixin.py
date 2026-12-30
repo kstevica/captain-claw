@@ -56,6 +56,8 @@ _SNIPPET_FEEDBACK = (
 _EXTRA_WORK_NOTE_CHARS = 1500
 # A file a tool reports saving, when its arguments name none (visualize).
 _SAVED_PATH_RE = re.compile(r"\bsaved/[^\s'\"`)\]]+\.[A-Za-z0-9]{1,6}")
+# How the result of a call that did nothing begins.
+_FAILED_RESULT = ("Error", "❌", "Not written", "Refused")
 
 
 # How many times a zero-length reply may be re-rolled before the turn gives
@@ -169,8 +171,8 @@ class AgentCompletionMixin:
             self._emit_tool_output(
                 "completion_gate",
                 {"step": "extra_work", "phase": "end", "calls": int(_extra.get("calls", 0)),
-                 "refused": int(_extra.get("refused", 0)), "added": final_response != _extra.get("reply")},
-                f"step=extra_work\nphase=end\ncalls={_extra.get('calls', 0)}\nrefused={_extra.get('refused', 0)}",
+                 "added": final_response != _extra.get("reply")},
+                f"step=extra_work\nphase=end\ncalls={_extra.get('calls', 0)}",
             )
             final_response = await self._deliver_final_response(
                 final_response=final_response,
@@ -1070,11 +1072,14 @@ class AgentCompletionMixin:
         if self._extra_work_may_start(iteration, hard_turn_iterations, turn_start_idx, final_response):
             limit = self._extra_work_limit()
             self._extra_work = {
-                "active": True, "reply": final_response, "calls": 0, "refused": 0, "limit": limit,
+                "active": True, "reply": final_response, "calls": 0, "limit": limit,
                 # Where the step's own tool results start, and when it began
                 # (the guard stops it at drive.EXTRA_WORK_MAX_SECONDS).
                 "start_idx": len(getattr(getattr(self, "session", None), "messages", None) or []),
                 "started": time.monotonic(),
+                # The same moment on the clock files are stamped with: what a
+                # command or a script made since then is the step's too.
+                "started_wall": time.time(),
             }
             completion_feedback = self.instructions.render(
                 "drive_extra_work_prompt.md", limit=limit,
@@ -1200,8 +1205,9 @@ class AgentCompletionMixin:
     def _extra_work_reply(self, extra_text: str) -> str:
         """The answer as delivered, with what the extra-work step added shown
         under it — or the answer alone when the step added nothing. A file the
-        step wrote is always named, even when its reply says it added nothing
-        (or it never got to reply): a file nobody is told about is lost work."""
+        step made is always named, even when its reply says it added nothing
+        (or it never got to reply): a file nobody is told about is lost work.
+        So is anything it sent or changed, when no words of its own say so."""
         state = self._extra_work or {}
         answer = str(state.get("reply", "") or "")
         added = str(extra_text or "").strip()
@@ -1211,6 +1217,9 @@ class AgentCompletionMixin:
             or added.upper().rstrip(". ").startswith(drive.NOTHING_TO_ADD)
         )
         note = "" if nothing else added[:_EXTRA_WORK_NOTE_CHARS]
+        if not note:
+            acts = self._extra_work_acts()
+            note = "Done:\n" + "\n".join(f"- {act}" for act in acts) if acts else ""
         unnamed = [path for path in self._extra_work_files()
                    if PurePosixPath(path).name not in note]
         if unnamed:
@@ -1220,9 +1229,9 @@ class AgentCompletionMixin:
             return answer
         return f"{answer}\n\n---\n**Also done (not asked for)**\n\n{note}"
 
-    def _extra_work_files(self) -> list[str]:
-        """The files the extra-work step wrote (written, edited or made by a
-        file tool), in order, each once."""
+    def _extra_work_calls(self) -> list[tuple[str, dict[str, Any], str, str]]:
+        """The step's tool calls that did more than look: name, arguments,
+        result and risk class (tool_risk), in order, failed ones included."""
         state = self._extra_work or {}
         start = state.get("start_idx")
         if start is None:
@@ -1230,18 +1239,30 @@ class AgentCompletionMixin:
         from captain_claw.flight_deck.tool_risk import risk_for
 
         messages = getattr(getattr(self, "session", None), "messages", None) or []
-        paths: list[str] = []
+        calls: list[tuple[str, dict[str, Any], str, str]] = []
         for msg in messages[int(start):]:
             if not isinstance(msg, dict) or str(msg.get("role", "")).strip().lower() != "tool":
                 continue
             name = str(msg.get("tool_name", "")).strip().lower()
-            if name not in drive.EXTRA_WORK_WRITE_TOOLS:
-                continue
-            content = str(msg.get("content", "") or "").lstrip()
-            if content.startswith(("Error", "❌", "Not written", "Refused")):
-                continue
             args = msg.get("tool_arguments") or {}
-            if not isinstance(args, dict) or risk_for(name, args) == "read":
+            if not name or not isinstance(args, dict):
+                continue
+            risk = risk_for(name, args)
+            if risk != "read":
+                calls.append((name, args, str(msg.get("content", "") or "").lstrip(), risk))
+        return calls
+
+    def _extra_work_files(self) -> list[str]:
+        """The files the extra-work step made or changed, each once: what its
+        file tools report, then what else is new in ``saved/`` since it began
+        when it ran anything that could write there itself (a command, a script)."""
+        paths: list[str] = []
+        ran_other = False
+        for name, args, content, _risk in self._extra_work_calls():
+            if name not in drive.EXTRA_WORK_FILE_TOOLS:
+                ran_other = True
+                continue
+            if content.startswith(_FAILED_RESULT):
                 continue
             path = str(args.get("output_path") or args.get("path") or "").strip()
             if not path:
@@ -1249,7 +1270,33 @@ class AgentCompletionMixin:
                 path = found.group(0) if found else ""
             if path and path not in paths:
                 paths.append(path)
+        if ran_other:
+            from captain_claw import turn_deliverables
+
+            since = float((self._extra_work or {}).get("started_wall") or 0.0)
+            try:
+                root = turn_deliverables.saved_root_of(self)
+                made = turn_deliverables.new_files_this_turn(self, since) if root else []
+                named = {PurePosixPath(path).name for path in paths}
+                paths += [f"saved/{path.relative_to(root).as_posix()}" for path in made if path.name not in named]
+            except Exception as exc:  # noqa: BLE001 — the answer goes out whatever the scan says
+                log.warning("Files of the extra-work step not listed", error=str(exc))
         return paths
+
+    def _extra_work_acts(self) -> list[str]:
+        """What the step sent, spent or changed outside its files, as
+        ``tool`` or ``tool: action``. A command is not named: it may only have
+        looked, and the files it made are listed."""
+        acts: list[str] = []
+        for name, args, content, risk in self._extra_work_calls():
+            if (risk not in ("write", "send", "money") or name in drive.EXTRA_WORK_FILE_TOOLS
+                    or content.startswith(_FAILED_RESULT)):
+                continue
+            action = str(args.get("action") or "").strip()
+            act = f"`{name}`: {action}" if action else f"`{name}`"
+            if act not in acts:
+                acts.append(act)
+        return acts
 
     # ------------------------------------------------------------------
     # Check before delivering (Drive)

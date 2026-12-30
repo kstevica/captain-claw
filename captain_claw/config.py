@@ -1576,10 +1576,9 @@ class DriveConfig(BaseModel):
     """
 
     default: str = ""
-    # Ambitious may add one obvious next step nobody asked for, inside the
-    # agent's workspace and with reading and file-writing tools only. On
-    # unless turned off here or in the agent's settings; with it off,
-    # Ambitious behaves as Persistent.
+    # Ambitious may add one obvious next step nobody asked for, with the
+    # tools and the approvals of a normal turn. On unless turned off here or
+    # in the agent's settings; with it off, Ambitious behaves as Persistent.
     initiative: bool = True
     # The most steps one turn may grow to when the agent asks for more
     # (drive_level more_steps, step_budget.py). 0 = agents can't raise their
