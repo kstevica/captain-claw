@@ -21,7 +21,7 @@ export const DRIVE_LEVELS: DriveInfo[] = [
   { id: 'persistent', label: 'Persistent', hint: 'Keeps going longer. Slower, costs more.',
     description: 'More steps before it gives up and a weak answer is sent back more often. For work that has to be finished.' },
   { id: 'ambitious', label: 'Ambitious', hint: 'As Persistent, and may add the obvious next step. Costs the most.',
-    description: 'The limits of Persistent. When the asked work is done it may add one obvious next step nobody asked for — reading and writing files only — and says what it added under the answer.' },
+    description: 'The limits of Persistent. When the asked work is done it may add one obvious next step nobody asked for, with the same tools and approvals as the rest of its work, and says what it added under the answer.' },
 ]
 
 export const DRIVE_LABEL: Record<DriveLevel, string> = Object.fromEntries(

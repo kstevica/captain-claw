@@ -81,8 +81,8 @@ def _report(agent: Any, here: str) -> str:
     own = drive.agent_default()
     lines.append(f"Your default (every turn nobody picked a level for): "
                  f"{_label(own) if own else 'not set — ' + _fallback_text(agent)}.")
-    lines.append("Extra work at Ambitious (one obvious next step nobody asked for, reading and "
-                 f"writing files only): {'on' if drive.initiative_enabled() else 'off'}.")
+    lines.append("Extra work at Ambitious (one obvious next step nobody asked for): "
+                 f"{'on' if drive.initiative_enabled() else 'off'}.")
     from captain_claw import step_budget
 
     steps_line = step_budget.status_line(agent)
@@ -167,7 +167,7 @@ class DriveLevelTool(Tool):
                 "type": "string",
                 "enum": ["on", "off"],
                 "description": "For set: whether Ambitious may add one obvious next step nobody "
-                               "asked for (reading and writing files only). Can be given alone.",
+                               "asked for. Can be given alone.",
             },
         },
         "required": ["action"],
@@ -218,7 +218,7 @@ class DriveLevelTool(Tool):
                 return ToolResult(success=False, error=f"Couldn't save the extra-work switch: {exc}")
             said.append(
                 "Extra work at Ambitious is on: once the asked work is done you may add one obvious "
-                "next step, reading and writing files only." if switch else
+                "next step." if switch else
                 "Extra work at Ambitious is off: Ambitious works like Persistent.")
 
         text = str(level or "").strip().lower()

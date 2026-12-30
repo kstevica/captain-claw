@@ -140,6 +140,12 @@ or unverified, and either continue working or deliver with the gaps stated.
 
 ## 5. Initiative (Ambitious only)
 
+> **Changed 2026-12-30 (owner's decision):** the step has every tool of a normal
+> turn, behind the same guards and approvals. The harness no longer refuses a tool
+> for being extra work; the prompt tells the agent not to send, post, schedule,
+> pay, delete or change settings unless the request called for it. The share of
+> the step budget, the time limit and "always visible" stay as below.
+
 The top level lets the agent do the obvious next step without being asked. This is
 the only part of Drive that changes *what* gets done, so it is fenced:
 
@@ -194,7 +200,7 @@ Phases 1–3 are the useful core. Phases 4 and 5 are each optional.
 - A level set in one chat turn does not apply to the next turn or to a scheduled run.
 - No level changes the stuck detector, false-claim retries or mail authority.
 - The delivery check runs at most once and is skipped for turns without tool calls.
-- Extra work at Ambitious that touches an outward tool is refused.
+- Extra work at Ambitious has the tools of a normal turn and stops at its limit of calls and time.
 - Every `DriveLevel` field is read somewhere.
 - An Ionian or Phrygian agent with no default set runs at Persistent; with a
   default set, at that level; a chat pick wins over both.

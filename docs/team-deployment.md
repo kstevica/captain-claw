@@ -559,8 +559,9 @@ over the folder Chrome loaded and presses **Reload** in `chrome://extensions`.
     turns, and one more model call after every turn that used tools. To keep an agent as it was, set **How
     far it pushes** to **Diligent** in its settings.
   - **At Ambitious, extra work is on by default**: once the answer is done the agent may add one obvious
-    next step (reading and writing files only). Switch **At Ambitious, add the obvious next step** off per
-    agent, or set `drive.initiative: false` in the agent's config.
+    next step (up to 0.9.5 reading and writing files only; since then with every tool the agent has, behind
+    the same approvals). Switch **At Ambitious, add the obvious next step** off per agent, or set
+    `drive.initiative: false` in the agent's config.
   - `drive.default` in the config sets the level for turns nobody picked one for (empty means Diligent).
     The agent's own setting, when it has one, comes first.
   - People pick a level per chat in the chat box. Members of a shared agent don't get the picker, and the

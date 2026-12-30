@@ -895,9 +895,9 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
                     <span className="min-w-0">
                       <span className="block text-xs font-medium text-zinc-200">At Ambitious, add the obvious next step</span>
                       <span className="block text-[11px] leading-relaxed text-zinc-500">
-                        Once the asked work is done, it may do one more thing nobody asked for — reading and writing
-                        files only, nothing sent, run or scheduled — and lists it under the answer. Off: Ambitious
-                        works like Persistent.
+                        Once the asked work is done, it may do one more thing nobody asked for, with the same tools
+                        and approvals as the rest of its work, and lists it under the answer. Off: Ambitious works
+                        like Persistent.
                       </span>
                     </span>
                   </button>

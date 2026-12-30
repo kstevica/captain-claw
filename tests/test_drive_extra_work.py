@@ -1,11 +1,13 @@
 """Drive's extra-work step (Ambitious, where the agent's switch is on): once
 the asked work has passed every gate, the agent may add one obvious next
-step with reading and file-writing tools only; the answer stays as it was and
-what was added is shown under it."""
+step with the tools of a normal turn, within a limit of calls and time; the
+answer stays as it was and what was added is shown under it."""
 
 from __future__ import annotations
 
 import json
+import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -133,10 +135,10 @@ async def test_the_answer_is_held_the_step_is_offered_and_what_it_added_goes_und
         assert (finalized, text) == (False, "") and stub.persisted == []
         assert "drive_extra_work_prompt.md" in feedback and '"limit": 10' in feedback
         assert '"minutes": 3' in feedback
-        state = {k: v for k, v in stub._extra_work.items() if k != "started"}
-        assert state == {"active": True, "reply": ANSWER, "calls": 0, "refused": 0, "limit": 10,
-                         "start_idx": 1}
+        state = {k: v for k, v in stub._extra_work.items() if not k.startswith("started")}
+        assert state == {"active": True, "reply": ANSWER, "calls": 0, "limit": 10, "start_idx": 1}
         assert isinstance(stub._extra_work["started"], float)
+        assert abs(stub._extra_work["started_wall"] - time.time()) < 60
         stub._extra_work["calls"] = 2                       # it read a source and wrote a file
         finalized, text, ok, feedback, _pw = await _finalize(stub, "I added a sources section to report.md.", iteration=6)
     assert finalized is True and ok is True and feedback == ""
@@ -192,6 +194,61 @@ async def test_a_file_the_reply_already_names_is_not_listed_again(cfg):
                     "I added sources.md with the second source.\n\nSaved:\n- `saved/report.md`")
 
 
+async def test_a_file_a_command_made_is_named_too(cfg, tmp_path):
+    saved = tmp_path / "saved"
+    (saved / "output" / "s1").mkdir(parents=True)
+    before = saved / "output" / "s1" / "report.md"
+    before.write_text("the answer's own file", encoding="utf-8")
+    os.utime(before, (time.time() - 600, time.time() - 600))
+    stub = _Stub()
+    stub.tools = SimpleNamespace(get_saved_base_path=lambda create=False: saved)
+    with drive.turn_drive("ambitious"):
+        await _finalize(stub)
+        (saved / "output" / "s1" / "chart.csv").write_text("a,b", encoding="utf-8")
+        (saved / "output" / "s1" / "notes.md").write_text("n", encoding="utf-8")
+        stub.session.messages += [_tool("shell", "done", command="python make_chart.py"),
+                                  _tool("write", "Written", path="saved/notes.md")]
+        stub._extra_work["calls"] = 2
+        finalized, text, *_ = await _finalize(stub, "NOTHING TO ADD", iteration=6)
+    assert finalized is True
+    assert text == (f"{ANSWER}\n\n---\n**Also done (not asked for)**\n\nSaved:\n"
+                    "- `saved/notes.md`\n- `saved/output/s1/chart.csv`")
+
+
+async def test_another_turns_file_is_not_claimed_when_the_step_only_read(cfg, tmp_path):
+    saved = tmp_path / "saved"
+    (saved / "output").mkdir(parents=True)
+    stub = _Stub()
+    stub.tools = SimpleNamespace(get_saved_base_path=lambda create=False: saved)
+    with drive.turn_drive("ambitious"):
+        await _finalize(stub)
+        (saved / "output" / "elsewhere.md").write_text("x", encoding="utf-8")
+        stub.session.messages.append(_tool("read", "text", path="saved/report.md"))
+        stub._extra_work["calls"] = 1
+        _finalized, text, *_ = await _finalize(stub, "NOTHING TO ADD", iteration=5)
+    assert text == ANSWER
+
+
+async def test_what_it_sent_or_changed_is_named_when_its_reply_does_not_say(cfg):
+    stub = _Stub()
+    done = [_tool("cron", "Added", action="add"), _tool("cron", "Jobs: 1", action="list"),
+            _tool("google_mail", "Error: Not sent", action="send"), _tool("shell", "ok", command="ls")]
+    with drive.turn_drive("ambitious"):
+        await _finalize(stub)
+        stub.session.messages += done
+        stub._extra_work["calls"] = 4
+        _finalized, text, *_ = await _finalize(stub, "NOTHING TO ADD", iteration=8)
+    assert text == f"{ANSWER}\n\n---\n**Also done (not asked for)**\n\nDone:\n- `cron`: add"
+    # Its own words say it: nothing is added to them.
+    stub = _Stub()
+    with drive.turn_drive("ambitious"):
+        await _finalize(stub)
+        stub.session.messages += done
+        stub._extra_work["calls"] = 4
+        _finalized, text, *_ = await _finalize(stub, "I added a daily check.", iteration=8)
+    assert text.endswith("\n\nI added a daily check.")
+
+
 async def test_it_is_offered_once_per_turn(cfg):
     stub = _Stub()
     with drive.turn_drive("ambitious"):
@@ -226,34 +283,29 @@ async def test_when_it_is_not_offered(cfg, change):
 # ── What may run during it ────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("tool, args, allowed", [
-    ("read", {}, True), ("grep", {}, True), ("web_search", {}, True), ("web_fetch", {}, True),
-    ("write", {}, True), ("edit", {}, True), ("docx", {}, True), ("xlsx", {}, True),
-    ("google_mail", {"action": "list_messages"}, True), ("cron", {"action": "list"}, True),
-    ("shell", {}, False), ("terminal", {}, False), ("browser", {}, False), ("scripts", {}, False),
-    ("send_mail", {}, False), ("google_mail", {"action": "send"}, False), ("google_mail", {}, False),
-    ("whatsapp_web", {}, False), ("public_link", {}, False), ("hosting", {}, False),
-    ("cron", {"action": "add"}, False), ("google_calendar", {"action": "create"}, False),
-    ("datastore", {"action": "sql"}, False), ("payments", {}, False), ("spend", {}, False),
-    ("bat", {}, False), ("vatra", {}, False), ("crew", {}, False), ("flight_deck", {}, False),
-    ("mcp_tracker_create_issue", {}, False), ("some_new_tool", {}, False),
-    ("ask_user", {}, False), ("ask_human", {}, False), ("request_secret", {}, False),
-])
-def test_only_reading_and_file_writing_tools(tool, args, allowed):
-    assert drive.extra_work_allows(tool, args) is allowed
-
-
 class _GuardStub(AgentGuardMixin):
     def __init__(self):
         self.tools = SimpleNamespace(has_tool=lambda name: True)
         self.refused: list[tuple[str, str]] = []
-        self._extra_work = {"active": True, "reply": ANSWER, "calls": 0, "refused": 0, "limit": 2}
+        self._extra_work = {"active": True, "reply": ANSWER, "calls": 0, "limit": 2}
 
     def _audit_refused_tool(self, name, arguments, reason, session_id_override):
         self.refused.append((name, reason))
 
     async def _enforce_guard(self, **kw):
         raise RuntimeError("reached the real guard")       # an allowed call goes on as usual
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("read", {}), ("write", {}), ("shell", {"command": "pytest -q"}), ("terminal", {}), ("browser", {}),
+    ("scripts", {}), ("send_mail", {}), ("cron", {"action": "add"}), ("datastore", {"action": "sql"}),
+    ("vatra", {}), ("mcp_tracker_create_issue", {}), ("some_new_tool", {}), ("ask_user", {}),
+])
+async def test_every_tool_goes_on_to_the_guards_of_a_normal_turn(tool, args):
+    stub = _GuardStub()
+    with pytest.raises(RuntimeError, match="reached the real guard"):
+        await stub._execute_tool_with_guard(tool, args, "chat")
+    assert stub._extra_work["calls"] == 1 and stub.refused == []
 
 
 async def test_the_guard_stops_the_step_when_its_time_is_up(monkeypatch):
@@ -268,18 +320,15 @@ async def test_the_guard_stops_the_step_when_its_time_is_up(monkeypatch):
     assert stub._extra_work["calls"] == 1
 
 
-async def test_the_guard_refuses_other_tools_and_stops_at_the_limit():
+async def test_the_guard_stops_the_step_at_its_limit():
     stub = _GuardStub()
-    result = await stub._execute_tool_with_guard("send_mail", {"to": "x"}, "chat")
-    assert result.success is False and "not available for extra work" in result.error
-    assert stub._extra_work["refused"] == 1 and stub._extra_work["calls"] == 0
-    for _ in range(2):                                       # two allowed calls pass the extra-work check
+    for _ in range(2):                                       # two calls pass the extra-work check
         with pytest.raises(RuntimeError, match="reached the real guard"):
             await stub._execute_tool_with_guard("read", {"path": "a"}, "chat")
     assert stub._extra_work["calls"] == 2
     result = await stub._execute_tool_with_guard("read", {"path": "b"}, "chat")
     assert result.success is False and "used up" in result.error
-    assert [name for name, _ in stub.refused] == ["send_mail", "read"]
+    assert [name for name, _ in stub.refused] == ["read"]
     # Outside the step nothing is refused here.
     stub._extra_work["active"] = False
     with pytest.raises(RuntimeError, match="reached the real guard"):
@@ -291,13 +340,13 @@ async def test_the_guard_refuses_other_tools_and_stops_at_the_limit():
 
 def test_a_turn_cut_off_during_the_step_still_delivers_the_answer(cfg):
     stub = _Stub()
-    stub._extra_work = {"active": True, "reply": ANSWER, "calls": 4, "refused": 0, "limit": 10}
+    stub._extra_work = {"active": True, "reply": ANSWER, "calls": 4, "limit": 10}
     assert stub._extra_work_rescue("I wasn't able to fully complete this request.", False) == (ANSWER, True)
     assert stub.session.messages[-1] == {"role": "assistant", "content": ANSWER}
     assert stub._extra_work["active"] is False
     # A file it had written by then is named under the answer.
     stub = _Stub()
-    stub._extra_work = {"active": True, "reply": ANSWER, "calls": 1, "refused": 0, "limit": 10,
+    stub._extra_work = {"active": True, "reply": ANSWER, "calls": 1, "limit": 10,
                         "start_idx": 1}
     stub.session.messages.append(_tool("write", "Written", path="saved/extra.md"))
     text, ok = stub._extra_work_rescue("Stopped.", False)
