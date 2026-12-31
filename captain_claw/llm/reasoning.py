@@ -312,6 +312,18 @@ def clamp(level: str | None, profile: Profile | None) -> str | None:
     return min(levels, key=lambda lv: (abs(_RANK[lv] - rank), _RANK[lv]))
 
 
+def at_least(floor: str, profile: Profile | None) -> str | None:
+    """The level to send so a turn nobody picked one for thinks at least at
+    *floor*, fitted to what *profile* offers — or None when the model already
+    does by itself (or has no effort controls)."""
+    if profile is None:
+        return None
+    level = clamp(floor, profile)
+    if level is None or _RANK[level] <= _RANK.get(profile.default, 0):
+        return None
+    return level
+
+
 # ── Model identification ──────────────────────────────────────────────
 
 

@@ -84,6 +84,14 @@ export function effectiveLevel(pick: EffortPick, profile: ReasoningProfile): Rea
   return pick === 'auto' ? profile.default : clampLevel(pick, profile)
 }
 
+/** What Auto runs at when the turn should think at least at *floor* (a mood,
+ *  services/feels.ts): the model's default, or higher — the agent's own rule. */
+export function autoLevel(profile: ReasoningProfile, floor?: ReasoningLevel): ReasoningLevel {
+  if (!floor) return profile.default
+  const level = clampLevel(floor, profile)
+  return RANK[level] > RANK[profile.default] ? level : profile.default
+}
+
 export function sortLevels(levels: ReasoningLevel[]): ReasoningLevel[] {
   return [...levels].sort((a, b) => (a === 'on' ? 3.5 : ORDER.indexOf(a)) - (b === 'on' ? 3.5 : ORDER.indexOf(b)))
 }

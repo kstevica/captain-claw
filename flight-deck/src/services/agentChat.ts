@@ -498,7 +498,7 @@ export class AgentChatWS {
 
   /** Returns the frame's client_msg_id (the agent echoes it when it takes or
    *  refuses the turn), or undefined when the socket wasn't open. */
-  send(content: string, opts?: { noNextSteps?: boolean; imagePaths?: string[]; reasoningEffort?: string; drive?: string }): string | undefined {
+  send(content: string, opts?: { noNextSteps?: boolean; imagePaths?: string[]; reasoningEffort?: string; drive?: string; feel?: string }): string | undefined {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return undefined
     const clientMsgId = `web_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
     this.sentIds.push(clientMsgId)
@@ -518,6 +518,8 @@ export class AgentChatWS {
       ...(opts?.reasoningEffort ? { reasoning_effort: opts.reasoningEffort } : {}),
       // …and its Drive pick (absent: the agent's own default).
       ...(opts?.drive ? { drive: opts.drive } : {}),
+      // …and how it should talk with you, "I feel…" (absent: the usual).
+      ...(opts?.feel ? { feel: opts.feel } : {}),
     }))
     return clientMsgId
   }

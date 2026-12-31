@@ -490,7 +490,10 @@ class AgentGuardMixin:
         the rest of the turn (its ``reasoning_effort`` tool), else the chat
         box's pick (a web chat turn), else the agent's setting for where the
         turn came from (``reasoning_effort.json``: its source, its channel,
-        the default), else None — the model's own."""
+        the default), else what the person's mood asks for (``feel.py``:
+        Miss(ter) Know-It-All thinks harder), else None — the model's own."""
+        from captain_claw import feel
+
         stepped = getattr(self, "_turn_effort_overflow", None)
         if stepped is not None:
             return stepped
@@ -499,16 +502,17 @@ class AgentGuardMixin:
             return forced
         override = getattr(self, "_turn_effort_override", None)
         if override is not None:
-            return None if override == reasoning.AUTO else override
+            return feel.raised_effort(self) if override == reasoning.AUTO else override
         picked = reasoning.current_turn_effort()
         if picked is not None:
             return picked
         src = getattr(self, "_turn_source", None)
         source = src[0] if isinstance(src, tuple) and src else ""
         try:
-            return reasoning.configured_effort(source)
+            configured = reasoning.configured_effort(source)
         except Exception:
-            return None
+            configured = None
+        return configured if configured is not None else feel.raised_effort(self)
 
     def _turn_thinking_ceiling(self, effort: str | None) -> int | None:
         """A lower ceiling on one call's thinking than *effort*'s own, where the

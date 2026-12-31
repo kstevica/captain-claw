@@ -12,7 +12,7 @@ A full management dashboard for running teams of AI agents. Spawn, monitor, conf
 flight-deck        # http://0.0.0.0:25080   (alias: captain-claw-fd; add --simple-chat for a kiosk)
 ```
 
-**On this page:** [Seven orchestration modes](#seven-orchestration-modes) · [Code](#code) · [Crew](#crew) · [Forge agents](#forge-agents) · [Archetypes](#archetypes) · [Captain Swarm](#captain-swarm) · [First Mate](#first-mate) · [Plan and Deep mode](#plan-and-deep-mode) · [Orchestrator / DAG mode](#orchestrator--dag-mode) · [Flows and the Observatory](#flows-and-the-observatory) · [Running the fleet](#running-the-fleet) · [The kiosk and simple layout](#the-kiosk-and-simple-layout) · [Team up](#team-up) · [Drive](#drive) · [Keep on course](#keep-on-course) · [Playbooks](#playbooks) · [Onboarding](#onboarding) · [The Taskboard](#the-taskboard) · [The Line](#the-line) · [Custom tools](#custom-tools) · [Agents as colleagues](#agents-as-colleagues) · [Agent families](#agent-families) · [Agent files](#agent-files-export-import-and-backups) · [Course](#course) · [Your own AI keys and Profile](#your-own-ai-keys-and-profile) · [Activity and audit](#activity-and-audit) · [Running a deck for a team](#running-a-deck-for-a-team) · [Shared agents](#shared-agents) · [Public agents](#public-agents) · [Serving decks](#serving-decks) · [Updating the deck](#updating-the-deck) · [Idle agents sleep](#idle-agents-sleep)
+**On this page:** [Seven orchestration modes](#seven-orchestration-modes) · [Code](#code) · [Crew](#crew) · [Forge agents](#forge-agents) · [Archetypes](#archetypes) · [Captain Swarm](#captain-swarm) · [First Mate](#first-mate) · [Plan and Deep mode](#plan-and-deep-mode) · [Orchestrator / DAG mode](#orchestrator--dag-mode) · [Flows and the Observatory](#flows-and-the-observatory) · [Running the fleet](#running-the-fleet) · [The kiosk and simple layout](#the-kiosk-and-simple-layout) · [Team up](#team-up) · [Drive](#drive) · [I feel…](#i-feel) · [Keep on course](#keep-on-course) · [Playbooks](#playbooks) · [Onboarding](#onboarding) · [The Taskboard](#the-taskboard) · [The Line](#the-line) · [Custom tools](#custom-tools) · [Agents as colleagues](#agents-as-colleagues) · [Agent families](#agent-families) · [Agent files](#agent-files-export-import-and-backups) · [Course](#course) · [Your own AI keys and Profile](#your-own-ai-keys-and-profile) · [Activity and audit](#activity-and-audit) · [Running a deck for a team](#running-a-deck-for-a-team) · [Shared agents](#shared-agents) · [Public agents](#public-agents) · [Serving decks](#serving-decks) · [Updating the deck](#updating-the-deck) · [Idle agents sleep](#idle-agents-sleep)
 
 ## Seven orchestration modes
 
@@ -309,6 +309,26 @@ The default applies from the agent's next message, with no restart. It is what s
 **Cost.** Persistent and Ambitious turns are longer and make one more model call after every turn that used tools. Agents in the Ionian or Phrygian mode with **Not set** now run at Persistent; set **How far it pushes** to **Diligent** to keep one as it was. For the deck-wide settings, see [the team checklist](../team-deployment.md#what-093-changes-for-a-team-deck).
 
 **Better answers at Persistent and Ambitious** (0.9.4). Diligent is unchanged. At the two higher levels a turn also goes back once when the reply hedges between two readings of your request (it settles on one), when the answer rests only on search snippets (it opens the sources), or when a data file the turn wrote doesn't parse (`.ics`, JSON, JSON Lines, XML, YAML, TOML), with the file, the line and why. The check before delivering reads a short request such as *"compare them"* against the exchange before it. On the [Taskboard](#the-taskboard), **What happened** shows what the agent's own checks caught on each turn.
+
+## I feel…
+
+How the agent talks with you, from a quick chat to everything it knows. Reasoning effort is how hard the model thinks and [Drive](#drive) is how far the work is pushed; **I feel…** is how the reply reads.
+
+| I feel… | What you get |
+|---|---|
+| **The usual** | It answers the way it always does. |
+| **Chatty** | Like texting a friend. One to three short sentences, no headings, lists or tables. |
+| **Curious** | The answer and the why, in plain words, with a comparison from daily life. |
+| **Nerdy** | Exact details, numbers and how it works underneath, in the field's own terms. |
+| **Miss(ter) Know-It-All** | The smartest answer it has: the reasons, the exceptions, where experts disagree, the usual mistake. Longer, costs more. |
+
+**Pick one.** In the chat box, open **How it runs** and choose **I feel…**. Your pick is remembered per agent, goes with every message you send from that chat box, and shows on the button (*"Sonnet · Chatty"*). It applies from the next reply, also in the middle of a conversation.
+
+**It changes the talk, not the work.** An email to your landlord stays formal at **Chatty**, a list you asked for comes whole, and what failed or needs your decision is still said. When your message asks for another length or tone, that wins.
+
+**Miss(ter) Know-It-All also thinks harder.** With **Reasoning effort** on **Auto**, a model that thinks less than **High** by itself runs at **High**, and the menu says so (*"Auto · High"*). An effort you picked stays as you picked it. No mood lowers the effort.
+
+It covers your own messages from the chat box. Scheduled runs, WhatsApp, Telegram and other channels answer the usual way, and so do an agent's team helpers, whose reports go to the agent. Members of a shared agent don't see the picker.
 
 ## Keep on course
 

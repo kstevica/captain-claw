@@ -1,7 +1,9 @@
 import { Check } from 'lucide-react'
+import { useFeelStore } from '../../stores/feelStore'
 import { useReasoningStore } from '../../stores/reasoningStore'
+import { feelInfo } from '../../services/feels'
 import {
-  LEVEL_HINT, LEVEL_LABEL, effortNow, sortLevels, type EffortPick, type ReasoningProfile,
+  LEVEL_HINT, LEVEL_LABEL, autoLevel, effortNow, sortLevels, type EffortPick, type ReasoningProfile,
 } from '../../utils/reasoningEffort'
 
 // The reasoning-effort list in the composer's run menu (RunMenu): how hard
@@ -18,6 +20,12 @@ export function EffortOptions({ agentId, profile, onDone }: {
   const setEffort = useReasoningStore((s) => s.setEffort)
   const { pick } = effortNow(stored, profile)
   const levels = sortLevels(profile.levels)
+  // Miss(ter) Know-It-All thinks harder than the model would by itself.
+  const mood = feelInfo(useFeelStore((s) => s.byAgent[agentId]) ?? 'auto')
+  const auto = autoLevel(profile, mood?.thinkAtLeast)
+  const autoHint = auto === profile.default
+    ? `The model's default — ${LEVEL_LABEL[auto].toLowerCase()}`
+    : `${LEVEL_LABEL[auto]}, for ${mood?.label}`
   const choose = (p: EffortPick) => { setEffort(agentId, p); onDone() }
   return (
     <div role="listbox" aria-label="Reasoning effort">
@@ -29,7 +37,7 @@ export function EffortOptions({ agentId, profile, onDone }: {
         <EffortRow
           active={pick === 'auto'}
           title="Auto"
-          hint={`The model's default — ${LEVEL_LABEL[profile.default].toLowerCase()}`}
+          hint={autoHint}
           onClick={() => choose('auto')}
         />
         {levels.map((lvl) => (

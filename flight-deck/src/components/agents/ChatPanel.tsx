@@ -1439,7 +1439,7 @@ function ChatContent({
                 onMore={() => setSkillsDialog(true)}
                 compact={isMobile}
               />
-              {/* The model, reasoning effort and Drive: one button, three submenus. */}
+              {/* The model, reasoning effort, Drive and "I feel…": one button, four submenus. */}
               {!shared && (
                 <RunMenu
                   agentId={session.containerId}
