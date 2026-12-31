@@ -1,26 +1,31 @@
 import { useEffect, useRef, useState, type ComponentType } from 'react'
-import { Brain, ChevronDown, ChevronLeft, ChevronRight, Cpu, Gauge, SlidersHorizontal } from 'lucide-react'
+import { Brain, ChevronDown, ChevronLeft, ChevronRight, Cpu, Gauge, Smile, SlidersHorizontal } from 'lucide-react'
 import { useDriveStore } from '../../stores/driveStore'
+import { useFeelStore } from '../../stores/feelStore'
 import { useReasoningStore } from '../../stores/reasoningStore'
 import { DRIVE_LABEL, type DrivePick } from '../../services/driveLevels'
-import { EFFORT_SHORT, LEVEL_LABEL, effortNow, type ReasoningProfile } from '../../utils/reasoningEffort'
+import { feelInfo } from '../../services/feels'
+import { EFFORT_SHORT, LEVEL_LABEL, autoLevel, effortNow, type ReasoningProfile } from '../../utils/reasoningEffort'
 import { modelNow, type ModelSwitchInfo } from '../../utils/modelSwitch'
 import { ModelOptions } from './ModelMenu'
 import { EffortOptions } from './EffortMenu'
 import { DriveOptions } from './DriveMenu'
+import { FeelOptions } from './FeelMenu'
 
-type Sub = 'model' | 'effort' | 'drive'
+type Sub = 'model' | 'effort' | 'drive' | 'feel'
 
 /** Below this width a submenu opens in the menu's place, not beside it. */
 const SIDE_BY_SIDE_MIN = 900
 
-const TONE: Record<Sub, string> = { model: 'text-sky-500', effort: 'text-violet-500', drive: 'text-amber-500' }
+const TONE: Record<Sub, string> = {
+  model: 'text-sky-500', effort: 'text-violet-500', drive: 'text-amber-500', feel: 'text-pink-500',
+}
 
 // How the agent runs this conversation, in one button of the composer: the
-// model, how hard it thinks (reasoning effort) and how far it pushes to
-// finish (Drive). Each opens as a submenu — beside the menu on a wide
-// screen, in its place on a phone. The button names the model and adds the
-// effort and Drive picks that aren't Auto.
+// model, how hard it thinks (reasoning effort), how far it pushes to finish
+// (Drive) and how it talks with you ("I feel…"). Each opens as a submenu —
+// beside the menu on a wide screen, in its place on a phone. The button names
+// the model and adds the picks that aren't Auto.
 export function RunMenu({ agentId, modelSwitch, reasoning, disabled, compact }: {
   agentId: string
   modelSwitch?: ModelSwitchInfo | null
@@ -36,6 +41,7 @@ export function RunMenu({ agentId, modelSwitch, reasoning, disabled, compact }: 
   const ref = useRef<HTMLDivElement>(null)
   const storedEffort = useReasoningStore((s) => s.byAgent[agentId])
   const drive: DrivePick = useDriveStore((s) => s.byAgent[agentId]) ?? 'auto'
+  const mood = feelInfo(useFeelStore((s) => s.byAgent[agentId]) ?? 'auto')
 
   useEffect(() => {
     if (!open) return
@@ -59,18 +65,21 @@ export function RunMenu({ agentId, modelSwitch, reasoning, disabled, compact }: 
 
   const model = modelSwitch ? modelNow(modelSwitch) : null
   const effort = reasoning ? effortNow(storedEffort, reasoning) : null
-  const effortLabel = !effort ? ''
-    : effort.pick === 'auto' ? `Auto · ${LEVEL_LABEL[effort.running]}` : LEVEL_LABEL[effort.pick]
+  const effortLabel = !effort || !reasoning ? ''
+    : effort.pick === 'auto' ? `Auto · ${LEVEL_LABEL[autoLevel(reasoning, mood?.thinkAtLeast)]}` : LEVEL_LABEL[effort.pick]
   const driveLabel = drive === 'auto' ? 'Auto' : DRIVE_LABEL[drive]
-  const changed = (!!model && !model.onDefault) || (!!effort && effort.pick !== 'auto') || drive !== 'auto'
+  const feelLabel = mood?.label ?? 'The usual'
+  const changed = (!!model && !model.onDefault) || (!!effort && effort.pick !== 'auto') || drive !== 'auto' || !!mood
   const extras = [
     effort && effort.pick !== 'auto' ? EFFORT_SHORT[effort.pick] : '',
     drive !== 'auto' ? DRIVE_LABEL[drive] : '',
+    mood ? mood.short ?? mood.label : '',
   ].filter(Boolean)
   const summary = [
     model ? `Model: ${model.name}` : '',
     effort ? `Reasoning effort: ${effortLabel}` : '',
     `Drive: ${driveLabel}`,
+    `I feel: ${feelLabel}`,
   ].filter(Boolean).join(' · ')
 
   const close = () => { setOpen(false); setSub(null) }
@@ -132,6 +141,8 @@ export function RunMenu({ agentId, modelSwitch, reasoning, disabled, compact }: 
                   )}
                   <RunRow kind="drive" icon={Gauge} label="Drive" value={driveLabel} changed={drive !== 'auto'}
                     active={sub === 'drive'} hover={!stacked} onOpen={setSub} />
+                  <RunRow kind="feel" icon={Smile} label="I feel…" value={feelLabel} changed={!!mood}
+                    active={sub === 'feel'} hover={!stacked} onOpen={setSub} />
                 </div>
               </div>
             )}
@@ -152,6 +163,7 @@ export function RunMenu({ agentId, modelSwitch, reasoning, disabled, compact }: 
                 {sub === 'model' && modelSwitch && <ModelOptions containerId={agentId} info={modelSwitch} onDone={close} />}
                 {sub === 'effort' && reasoning && <EffortOptions agentId={agentId} profile={reasoning} onDone={close} />}
                 {sub === 'drive' && <DriveOptions agentId={agentId} onDone={close} />}
+                {sub === 'feel' && <FeelOptions agentId={agentId} onDone={close} />}
               </div>
             )}
           </div>

@@ -20,6 +20,7 @@ import { clampLevel, parsePick, parseProfile, type ReasoningProfile } from '../u
 import { parseModelSwitch, type ModelSwitchInfo } from '../utils/modelSwitch'
 import { effortFor, useReasoningStore } from './reasoningStore'
 import { driveFor, useDriveStore } from './driveStore'
+import { feelFor } from './feelStore'
 import { parseDrive } from '../services/driveLevels'
 import { foldLiveOutput, type LiveOutput } from './liveOutput'
 
@@ -957,7 +958,10 @@ function sendFrame(key: string, content: string, opts: SendOpts | undefined, was
   // picker: how far it pushes (and what that costs) is its owner's to set.
   const drivePick = session.shared ? 'auto' : driveFor(session.containerId)
   const drive = drivePick !== 'auto' ? drivePick : undefined
-  const clientMsgId = session.ws.send(frame.text, { noNextSteps: !!opts?.fromQueue, imagePaths: frame.imagePaths, reasoningEffort, drive })
+  // The chat box's "I feel…" pick, from the same menu.
+  const feelPick = session.shared ? 'auto' : feelFor(session.containerId)
+  const feel = feelPick !== 'auto' ? feelPick : undefined
+  const clientMsgId = session.ws.send(frame.text, { noNextSteps: !!opts?.fromQueue, imagePaths: frame.imagePaths, reasoningEffort, drive, feel })
   // Whose frame this is (the queue's, for the item in flight, or yours),
   // for the agent's answer to it: taken, or refused.
   const itemId = opts?.fromQueue ? session.queueDispatchedId ?? null : null

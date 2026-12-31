@@ -3737,6 +3737,12 @@ class AgentContextMixin:
         _switch_line = self._model_switch_line()
         if _switch_line:
             system_info_block = f"{system_info_block}\n{_switch_line}" if system_info_block else _switch_line
+        # The person's mood (feel.py), once more right beside the message.
+        from captain_claw import feel
+
+        _feel_line = feel.message_note(self)
+        if _feel_line:
+            system_info_block = f"{system_info_block}\n{_feel_line}" if system_info_block else _feel_line
         return system_info_block
 
     def _build_system_prompt(self) -> str:
@@ -5601,6 +5607,15 @@ class AgentContextMixin:
         if _drive_note:
             system_prompt = f"{system_prompt.rstrip()}\n\n{_drive_note}\n"
             system_tokens += self._count_tokens(_drive_note)
+        # The person's mood (feel.py): how the reply should read. Last of all,
+        # since it outranks the reply-length rules before it; nothing when
+        # none was picked.
+        from captain_claw import feel as _feel
+
+        _feel_note = _feel.prompt_note(self)
+        if _feel_note:
+            system_prompt = f"{system_prompt.rstrip()}\n\n{_feel_note}\n"
+            system_tokens += self._count_tokens(_feel_note)
         messages = [Message(role="system", content=system_prompt)]
         context_budget = max(1, int(cfg.context.max_tokens))
         # Never budget more history than the provider will actually accept.

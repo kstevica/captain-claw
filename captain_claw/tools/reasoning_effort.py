@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from captain_claw import turn_source
+from captain_claw import feel, turn_source
 from captain_claw.llm import reasoning
 from captain_claw.tools.registry import Tool, ToolResult
 
@@ -116,6 +116,9 @@ def _report(agent: Any, here: str, profile: reasoning.Profile | None) -> str:
     elif key == "web":
         now = reasoning.current_turn_effort()
         why = "the chat box's pick" if now else "the chat box is on Auto"
+        raised = None if now else feel.raised_effort(agent)
+        if raised:
+            now, why = raised, f"{why}, and the person picked {feel.current(agent).label} there, which thinks harder"
     else:
         now = settings.get("default") if key == "default" else settings["channels"].get(key)
         built_in = None if now else turn_source.built_in_effort(here)
